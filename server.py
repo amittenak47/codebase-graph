@@ -19,6 +19,10 @@ Serves:
   GET      /api/crg/impact?path=
   GET      /api/crg/query?pattern=&symbol=
   GET      /api/crg/relations?path=
+  GET      /api/crg/context?path=
+  GET      /api/crg/symbols?path=          # Overview function/class blocks
+  GET      /api/crg/search?q=&kind=&limit= # Symbol FTS (Phase 2)
+  GET      /api/crg/trace?symbol=          # Callers/callees (Phase 3)
   Static:  ./dist if present, else project root (and Vite proxies /api in dev)
 """
 
@@ -320,6 +324,48 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200, {"ok": True, "path": rel, "context": text})
+
+        if parsed.path == "/api/crg/symbols":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            with_body = (qs.get("body") or ["1"])[0] not in ("0", "false", "no")
+            try:
+                if with_body:
+                    payload = crg_bridge.blocks_for_file(ROOT, rel)
+                else:
+                    payload = crg_bridge.symbols_for_file(ROOT, rel)
+                return json_response(self, 200, payload)
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/crg/search":
+            qs = parse_qs(parsed.query)
+            q = unquote((qs.get("q") or qs.get("query") or [""])[0])
+            kind = unquote((qs.get("kind") or [""])[0]) or None
+            try:
+                limit = int((qs.get("limit") or ["30"])[0])
+            except ValueError:
+                limit = 30
+            try:
+                return json_response(
+                    self, 200, crg_bridge.search_symbols(ROOT, q, kind=kind, limit=limit)
+                )
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/crg/trace":
+            qs = parse_qs(parsed.query)
+            symbol = unquote((qs.get("symbol") or qs.get("target") or [""])[0])
+            try:
+                return json_response(self, 200, crg_bridge.trace_symbol(ROOT, symbol))
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
 
         return self.serve_static(parsed.path)
 

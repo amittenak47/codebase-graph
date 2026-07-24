@@ -139,3 +139,28 @@ export async function fetchCrgContext(path) {
   if (!r.ok) throw new Error(payload.error || `CRG context failed (${r.status})`);
   return payload;
 }
+
+export async function fetchCrgSymbols(path, { body = true } = {}) {
+  const q = new URLSearchParams({ path: path || "", body: body ? "1" : "0" });
+  const r = await fetch(`/api/crg/symbols?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG symbols failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchCrgSearch(query, { kind = "", limit = 30 } = {}) {
+  const q = new URLSearchParams({ q: query || "", limit: String(limit) });
+  if (kind) q.set("kind", kind);
+  const r = await fetch(`/api/crg/search?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG search failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchCrgTrace(symbol) {
+  const q = new URLSearchParams({ symbol: symbol || "" });
+  const r = await fetch(`/api/crg/trace?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG trace failed (${r.status})`);
+  return payload;
+}

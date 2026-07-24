@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchCrgSearch } from "../api";
 
 /**
- * Unified palette: paths + commands (symbols stubbed until CRG index).
+ * Unified palette: paths + CRG symbols + commands.
  */
 export default function CommandPalette({
   open,
@@ -11,10 +12,14 @@ export default function CommandPalette({
   onRevealPath,
   onOpenFile,
   onRunCommand,
+  onOpenSymbol,
 }) {
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState("all"); // all | paths | symbols | commands
   const [index, setIndex] = useState(0);
+  const [symbolHits, setSymbolHits] = useState([]);
+  const [symbolLoading, setSymbolLoading] = useState(false);
+  const [symbolError, setSymbolError] = useState("");
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -22,6 +27,8 @@ export default function CommandPalette({
     setQuery("");
     setScope("all");
     setIndex(0);
+    setSymbolHits([]);
+    setSymbolError("");
     const t = setTimeout(() => inputRef.current?.focus(), 20);
     return () => clearTimeout(t);
   }, [open]);
@@ -39,8 +46,44 @@ export default function CommandPalette({
 
   const commandHits = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return commands.filter((c) => !q || c.label.toLowerCase().includes(q) || (c.keywords || "").includes(q));
+    return commands.filter(
+      (c) => !q || c.label.toLowerCase().includes(q) || (c.keywords || "").includes(q)
+    );
   }, [commands, query]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const q = query.trim();
+    const wantSymbols = scope === "symbols" || (scope === "all" && q.length >= 2);
+    if (!wantSymbols || q.length < 2) {
+      setSymbolHits([]);
+      setSymbolError("");
+      setSymbolLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setSymbolLoading(true);
+    const t = setTimeout(() => {
+      fetchCrgSearch(q, { limit: 20 })
+        .then((res) => {
+          if (cancelled) return;
+          setSymbolHits(res.results || []);
+          setSymbolError(res.ok ? "" : res.error || "Search failed");
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setSymbolHits([]);
+          setSymbolError(err.message || String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setSymbolLoading(false);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [open, query, scope]);
 
   const rows = useMemo(() => {
     const out = [];
@@ -48,22 +91,26 @@ export default function CommandPalette({
       for (const p of pathHits) out.push({ type: "path", item: p });
     }
     if (scope === "all" || scope === "symbols") {
-      if (query.trim() && (scope === "symbols" || scope === "all")) {
-        out.push({
-          type: "hint",
-          item: { label: "Symbol search needs a CRG symbol index (coming next)." },
-        });
+      if (symbolLoading && query.trim().length >= 2) {
+        out.push({ type: "hint", item: { label: "Searching symbols…" } });
+      } else if (symbolError && (scope === "symbols" || query.trim().length >= 2)) {
+        out.push({ type: "hint", item: { label: symbolError } });
+      } else {
+        for (const s of symbolHits) out.push({ type: "symbol", item: s });
+        if (scope === "symbols" && query.trim().length >= 2 && !symbolHits.length && !symbolLoading) {
+          out.push({ type: "hint", item: { label: "No symbol matches." } });
+        }
       }
     }
     if (scope === "all" || scope === "commands") {
       for (const c of commandHits) out.push({ type: "command", item: c });
     }
     return out;
-  }, [scope, pathHits, commandHits, query]);
+  }, [scope, pathHits, commandHits, symbolHits, symbolLoading, symbolError, query]);
 
   useEffect(() => {
     setIndex(0);
-  }, [query, scope]);
+  }, [query, scope, symbolHits]);
 
   if (!open) return null;
 
@@ -72,6 +119,11 @@ export default function CommandPalette({
     if (row.type === "path") {
       if (openWorkspace && row.item.kind === "file") onOpenFile?.(row.item.path);
       else onRevealPath?.(row.item);
+      onClose?.();
+      return;
+    }
+    if (row.type === "symbol") {
+      onOpenSymbol?.(row.item);
       onClose?.();
       return;
     }
@@ -143,7 +195,7 @@ export default function CommandPalette({
 
         <ul className="cg-palette-list">
           {rows.map((row, i) => (
-            <li key={`${row.type}-${i}`}>
+            <li key={`${row.type}-${row.item?.id || row.item?.path || row.item?.label || i}-${i}`}>
               <button
                 type="button"
                 className={`cg-palette-row${i === index ? " is-active" : ""}`}
@@ -156,6 +208,15 @@ export default function CommandPalette({
                     <span className="cg-palette-kind">{row.item.kind}</span>
                     <span className="cg-palette-title">{row.item.name}</span>
                     <span className="cg-palette-sub">{row.item.path || "/"}</span>
+                  </>
+                ) : row.type === "symbol" ? (
+                  <>
+                    <span className="cg-palette-kind">{row.item.kind}</span>
+                    <span className="cg-palette-title">{row.item.name}</span>
+                    <span className="cg-palette-sub">
+                      {row.item.path}
+                      {row.item.line_start ? `:${row.item.line_start}` : ""}
+                    </span>
                   </>
                 ) : row.type === "command" ? (
                   <>
@@ -172,7 +233,7 @@ export default function CommandPalette({
         </ul>
 
         <p className="cg-palette-footer">
-          Enter reveal · Shift+Enter open file in workspace · Esc close
+          Enter reveal · Shift+Enter open file · Esc close · Symbols via CRG search
         </p>
       </div>
     </div>

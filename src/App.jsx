@@ -196,6 +196,59 @@ export default function App() {
     [rootPath]
   );
 
+  const openSymbolPath = useCallback(
+    (sym) => {
+      const rel = toRelPath(sym?.path || "", rootPath) || sym?.path || "";
+      if (!rel) return;
+      const segs = segmentsFromPath(rel);
+      const focus = pathKey(segs.slice(0, -1));
+      setFocusPath(focus);
+      setOverrides({});
+      setExpanded((prev) => {
+        let next = expandAncestors(prev, segmentsFromPath(focus));
+        next = new Set(next);
+        next.add(focus);
+        return next;
+      });
+      setSelectedPath(rel);
+      setSelectedSegments(segs);
+      setSelectedKind("file");
+      setInspectorCollapsed(false);
+      setStageMode("graph");
+    },
+    [rootPath]
+  );
+
+  const showTraceOnGraph = useCallback(
+    ({ center, callers = [], callees = [] } = {}) => {
+      const centerPath =
+        toRelPath(center?.path || "", rootPath) ||
+        (selectedKind === "file" ? selectedPath : "") ||
+        "";
+      if (!centerPath) return;
+      setStructuralOriginFocus((prev) => (graphMode === "files" ? focusPath : prev ?? focusPath));
+      const graph = buildStructuralGraph(
+        "relations",
+        {
+          callers: { results: callers },
+          callees: { results: callees },
+          summary: center?.qualified_name
+            ? `Trace · ${center.qualified_name}`
+            : `Trace · ${center?.name || centerPath}`,
+        },
+        centerPath,
+        rootPath
+      );
+      setStructuralGraph(graph);
+      setStructuralLoading(false);
+      setStructuralError("");
+      setGraphMode("relations");
+      setStageMode("graph");
+      setFitToWindow(true);
+    },
+    [selectedPath, selectedKind, rootPath, graphMode, focusPath]
+  );
+
   const showStructuralOnGraph = useCallback(
     (mode, payload) => {
       const centerPath = selectedKind === "file" ? selectedPath : "";
@@ -853,6 +906,8 @@ export default function App() {
           onExitToOrigin={exitStructuralToOrigin}
           onExitToCurrentFile={exitStructuralToCurrentFile}
           onJumpToFile={jumpToFile}
+          onOpenSymbolPath={openSymbolPath}
+          onShowTraceOnGraph={showTraceOnGraph}
         />
       </div>
 
@@ -864,6 +919,7 @@ export default function App() {
         onRevealPath={(item) => revealHit(item)}
         onOpenFile={(path) => openFilePane(path)}
         onRunCommand={(cmd) => cmd.run?.()}
+        onOpenSymbol={openSymbolPath}
       />
 
       <SettingsModal

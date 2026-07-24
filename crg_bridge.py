@@ -427,3 +427,246 @@ def one_hop_file_edges(repo: Path, rel_path: str) -> dict[str, Any]:
 
     related.discard(rel)
     return {"ok": True, "path": rel, "files": sorted(related), "edges": edges}
+
+
+def _rel_from_abs(repo: Path, path_str: str | None) -> str:
+    if not path_str:
+        return ""
+    raw = str(path_str).replace("\\", "/")
+    repo_s = str(repo.resolve()).replace("\\", "/")
+    if raw.lower().startswith(repo_s.lower() + "/"):
+        return raw[len(repo_s) + 1 :]
+    # Already relative-ish
+    if ":/" not in raw[:4] and not raw.startswith("/"):
+        return raw.lstrip("/")
+    return Path(path_str).name
+
+
+def _normalize_node(repo: Path, item: dict[str, Any]) -> dict[str, Any]:
+    kind = str(item.get("kind") or "Symbol")
+    name = item.get("name") or item.get("qualified_name") or ""
+    if isinstance(name, str) and ("/" in name or "\\" in name) and kind == "File":
+        name = Path(name).name
+    qn = item.get("qualified_name") or ""
+    file_path = item.get("file_path") or item.get("file") or item.get("path") or ""
+    rel = _rel_from_abs(repo, str(file_path) if file_path else None)
+    try:
+        start = int(item.get("line_start") or item.get("start_line") or 0)
+    except (TypeError, ValueError):
+        start = 0
+    try:
+        end = int(item.get("line_end") or item.get("end_line") or start)
+    except (TypeError, ValueError):
+        end = start
+    return {
+        "id": item.get("id") or qn or f"{rel}:{name}:{start}",
+        "kind": kind,
+        "name": str(name),
+        "qualified_name": str(qn) if qn else str(name),
+        "path": rel,
+        "line_start": start,
+        "line_end": max(start, end),
+        "language": item.get("language") or "",
+        "signature": item.get("signature") or "",
+        "score": item.get("score"),
+    }
+
+
+def _candidate_paths(rel_path: str) -> list[str]:
+    rel = (rel_path or "").replace("\\", "/").lstrip("/")
+    if not rel:
+        return []
+    out = [rel]
+    # Servo-style: components/foo/bar.rs may be indexed as components/foo/bar/bar.rs
+    p = Path(rel)
+    if p.suffix and p.stem:
+        alt = str(p.parent / p.stem / p.name).replace("\\", "/")
+        if alt != rel:
+            out.append(alt)
+    return out
+
+
+def symbols_for_file(repo: Path, rel_path: str, *, max_symbols: int = 120) -> dict[str, Any]:
+    """Return CRG symbols for a file (functions/classes), with line ranges."""
+    tried: list[str] = []
+    chosen = ""
+    nodes: list[dict[str, Any]] = []
+    omitted = 0
+    for cand in _candidate_paths(rel_path):
+        tried.append(cand)
+        res = query(repo, "file_summary", cand)
+        if not res.get("ok"):
+            continue
+        raw = [r for r in (res.get("results") or []) if isinstance(r, dict)]
+        symbols = [_normalize_node(repo, r) for r in raw if str(r.get("kind") or "") not in ("", "File")]
+        if symbols:
+            chosen = cand
+            omitted = int(res.get("results_omitted") or 0)
+            nodes = symbols
+            break
+    # Cap for UI
+    truncated = max(0, len(nodes) - max_symbols)
+    nodes = nodes[:max_symbols]
+    return {
+        "ok": True,
+        "path": (rel_path or "").replace("\\", "/").lstrip("/"),
+        "resolved_path": chosen or (tried[0] if tried else ""),
+        "tried": tried,
+        "symbols": nodes,
+        "omitted": omitted + truncated,
+        "count": len(nodes),
+    }
+
+
+def _extract_comment_and_body(lines: list[str], start: int, end: int) -> tuple[str, str]:
+    """1-based inclusive line range → preceding comment window + body text."""
+    n = len(lines)
+    if start < 1:
+        start = 1
+    if end < start:
+        end = start
+    start = min(start, n) if n else 1
+    end = min(end, n) if n else 1
+
+    # Walk up for comments / docstrings / blank separators
+    comment_lines: list[str] = []
+    i = start - 2  # 0-based index above start
+    while i >= 0:
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped:
+            if comment_lines:
+                break
+            i -= 1
+            continue
+        is_cmt = (
+            stripped.startswith("//")
+            or stripped.startswith("#")
+            or stripped.startswith("*")
+            or stripped.startswith("/*")
+            or stripped.startswith("'''")
+            or stripped.startswith('"""')
+            or stripped.startswith("///")
+            or stripped.startswith("//!")
+        )
+        if is_cmt or (comment_lines and stripped.endswith(('"""', "'''", "*/"))):
+            comment_lines.append(raw.rstrip("\n"))
+            i -= 1
+            continue
+        break
+    comment_lines.reverse()
+    # Bound comment window
+    if len(comment_lines) > 40:
+        comment_lines = comment_lines[-40:]
+
+    body = [lines[j].rstrip("\n") for j in range(start - 1, end)]
+    # Soft-cap huge bodies for Overview cards
+    if len(body) > 160:
+        body = body[:160] + [f"… [{end - start + 1 - 160} more lines]"]
+    return "\n".join(comment_lines).strip(), "\n".join(body)
+
+
+def blocks_for_file(repo: Path, rel_path: str, *, max_blocks: int = 80) -> dict[str, Any]:
+    """Symbols + sliced comment/code for Overview cards (never full-file regex)."""
+    meta = symbols_for_file(repo, rel_path, max_symbols=max_blocks)
+    resolved = meta.get("resolved_path") or meta.get("path") or ""
+    abs_path = (repo / resolved).resolve() if resolved else None
+    lines: list[str] = []
+    if abs_path and abs_path.is_file():
+        try:
+            # Cap read size for pathological files
+            text = abs_path.read_text(encoding="utf-8", errors="replace")
+            if len(text) > 4_000_000:
+                text = text[:4_000_000]
+            lines = text.splitlines()
+        except OSError as exc:
+            return {**meta, "ok": False, "error": str(exc), "blocks": []}
+
+    blocks = []
+    for sym in meta.get("symbols") or []:
+        doc, code = _extract_comment_and_body(lines, int(sym["line_start"]), int(sym["line_end"]))
+        blocks.append(
+            {
+                **sym,
+                "doc": doc,
+                "code": code,
+                "startLine": sym["line_start"],
+                "endLine": sym["line_end"],
+            }
+        )
+    return {
+        **meta,
+        "ok": True,
+        "blocks": blocks,
+        "line_count": len(lines),
+    }
+
+
+def search_symbols(
+    repo: Path,
+    query_text: str,
+    *,
+    kind: str | None = None,
+    limit: int = 30,
+) -> dict[str, Any]:
+    """FTS / semantic search over CRG nodes (`code-review-graph search`)."""
+    q = (query_text or "").strip()
+    if not q:
+        return {"ok": False, "error": "query required", "results": []}
+    args = ["search", q, "--limit", str(max(1, min(int(limit), 80)))]
+    if kind:
+        args.extend(["--kind", kind])
+    code, out, err = _run(args, timeout=QUERY_TIMEOUT_SEC, repo=repo)
+    data = _parse_json_payload(out)
+    if not isinstance(data, dict):
+        return {
+            "ok": False,
+            "exit_code": code,
+            "error": "unparseable search output",
+            "stderr": (err or "")[:400],
+            "results": [],
+        }
+    results = []
+    for item in data.get("results") or []:
+        if isinstance(item, dict):
+            results.append(_normalize_node(repo, item))
+    return {
+        "ok": data.get("status", "ok") == "ok" and code == 0,
+        "exit_code": code,
+        "query": q,
+        "search_mode": data.get("search_mode") or "fts",
+        "summary": data.get("summary") or "",
+        "results": results,
+        "count": len(results),
+    }
+
+
+def trace_symbol(repo: Path, symbol: str, *, max_each: int = 40) -> dict[str, Any]:
+    """Callers → self → callees for a qualified name or symbol string."""
+    target = (symbol or "").strip()
+    if not target:
+        return {"ok": False, "error": "symbol required", "callers": [], "callees": []}
+    callers_raw = query(repo, "callers_of", target)
+    callees_raw = query(repo, "callees_of", target)
+
+    def take(res: dict[str, Any]) -> list[dict[str, Any]]:
+        out = []
+        for item in res.get("results") or []:
+            if isinstance(item, dict):
+                out.append(_normalize_node(repo, item))
+            if len(out) >= max_each:
+                break
+        return out
+
+    callers = take(callers_raw) if callers_raw.get("ok") else []
+    callees = take(callees_raw) if callees_raw.get("ok") else []
+    return {
+        "ok": True,
+        "symbol": target,
+        "callers": callers,
+        "callees": callees,
+        "caller_count": len(callers),
+        "callee_count": len(callees),
+        "callers_ok": bool(callers_raw.get("ok")),
+        "callees_ok": bool(callees_raw.get("ok")),
+    }

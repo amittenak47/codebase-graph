@@ -12,6 +12,7 @@ import {
 } from "../notes";
 import AiChatPanel from "./AiChatPanel";
 import CrgInsightPanels from "./CrgInsightPanels";
+import CrgSymbolOverview from "./CrgSymbolOverview";
 import FileOutline from "./FileOutline";
 
 const RESIZE_DRAG_PX = 6;
@@ -49,6 +50,8 @@ export default function Inspector({
   onExitToOrigin,
   onExitToCurrentFile,
   onJumpToFile,
+  onOpenSymbolPath,
+  onShowTraceOnGraph,
 }) {
   const node = selectedSegments ? findNode(tree, selectedSegments) : tree;
   const displayName =
@@ -61,7 +64,7 @@ export default function Inspector({
   const isHidden = selectedPath && hidden.has(selectedPath);
   const filePath = kind === "file" ? selectedPath : null;
 
-  const [tab, setTab] = useState(kind === "file" ? "code" : "overview");
+  const [tab, setTab] = useState("overview");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [noteStatus, setNoteStatus] = useState("");
@@ -143,7 +146,7 @@ export default function Inspector({
   const isDirty = filePath != null && fileContent !== baselineContent;
 
   useEffect(() => {
-    setTab(kind === "file" ? (isImagePath(selectedPath) ? "overview" : "code") : "overview");
+    setTab("overview");
     setSelection(null);
     setCtxMenu(null);
     setPendingAiPin(null);
@@ -651,36 +654,36 @@ export default function Inspector({
                       />
                       <p className="field-hint">{filePath}</p>
                     </div>
-                  ) : enableFileOutline ? (
-                    <FileOutline
+                  ) : (
+                    <CrgSymbolOverview
                       path={filePath}
-                      content={fileContent}
-                      loading={fileLoading}
-                      error={fileError}
                       onRevealInCode={(e) => {
                         setTab("code");
                         setTimeout(() => revealSelection(outlineToSelection(e)), 50);
                       }}
                       onPinToNotes={pinOutlineToNotes}
                       onPinToAi={pinOutlineToAi}
+                      onOpenSymbol={(sym) => onOpenSymbolPath?.(sym)}
+                      onShowTraceOnGraph={onShowTraceOnGraph}
                     />
-                  ) : (
-                    <p className="muted">
-                      Structured Overview parsing is off (Settings). Open the{" "}
-                      <button type="button" className="linkish" onClick={() => setTab("code")}>
-                        Code
-                      </button>{" "}
-                      tab to read or edit this file.
-                      {onOpenSettings ? (
-                        <>
-                          {" "}
-                          <button type="button" className="linkish" onClick={onOpenSettings}>
-                            Open settings
-                          </button>
-                        </>
-                      ) : null}
-                    </p>
                   )}
+                  {enableFileOutline && !isImagePath(filePath) ? (
+                    <details className="outline-fallback">
+                      <summary className="muted">Heuristic outline (legacy)</summary>
+                      <FileOutline
+                        path={filePath}
+                        content={fileContent}
+                        loading={fileLoading}
+                        error={fileError}
+                        onRevealInCode={(e) => {
+                          setTab("code");
+                          setTimeout(() => revealSelection(outlineToSelection(e)), 50);
+                        }}
+                        onPinToNotes={pinOutlineToNotes}
+                        onPinToAi={pinOutlineToAi}
+                      />
+                    </details>
+                  ) : null}
                   {selections.length > 0 && (
                     <>
                       <p className="section-label">Line annotations</p>
@@ -702,10 +705,8 @@ export default function Inspector({
               ) : (
                 <>
                   <p className="muted">
-                    Focus this directory in the graph, or select a file to open it in the Code tab.
-                    {!enableFileOutline
-                      ? " Structured Overview parsing is disabled in Settings."
-                      : " Structured Overview lists functions and comments for supported files."}
+                    Focus this directory in the graph, or select a file to open Overview (CRG
+                    function blocks + Trace).
                   </p>
                   {pathNote?.body && (
                     <div className="note-card">
