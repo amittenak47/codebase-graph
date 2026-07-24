@@ -8,6 +8,7 @@ Usage:
 
 Serves:
   GET/PUT  /api/file?path=rel/path
+  GET      /api/media?path=rel/path   # binary images for Overview preview
   GET/PUT  /api/notes
   GET/PUT  /api/chats
   POST     /api/llm/chat
@@ -38,6 +39,18 @@ import crg_bridge
 
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 2_000_000
+MAX_MEDIA_BYTES = 25_000_000
+IMAGE_EXTS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".bmp",
+    ".ico",
+    ".svg",
+    ".avif",
+}
 LLM_TIMEOUT_SEC = 120
 
 
@@ -225,6 +238,33 @@ class Handler(BaseHTTPRequestHandler):
             except UnicodeDecodeError:
                 return json_response(self, 415, {"error": "binary or non-UTF-8 file"})
             return json_response(self, 200, {"path": rel, "content": text})
+
+        if parsed.path == "/api/media":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            path = safe_resolve(rel)
+            if path is None:
+                return json_response(self, 400, {"error": "invalid path"})
+            if not path.is_file():
+                return json_response(self, 404, {"error": "not a file"})
+            if path.suffix.lower() not in IMAGE_EXTS:
+                return json_response(self, 415, {"error": "not a supported image type"})
+            try:
+                raw = path.read_bytes()
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            if len(raw) > MAX_MEDIA_BYTES:
+                return json_response(self, 413, {"error": "image too large to preview"})
+            ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            if path.suffix.lower() == ".svg":
+                ctype = "image/svg+xml"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "private, max-age=60")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
 
         if parsed.path == "/api/crg/status":
             try:

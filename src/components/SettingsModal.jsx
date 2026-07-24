@@ -189,7 +189,8 @@ export default function SettingsModal({ open, onClose, onSaved }) {
                 Switch to Workspace when opening a file
                 <span className="field-hint">
                   Off = opening a file from the inspector stays on Graph. Double-click a file on
-                  the graph fills Search paths and jumps to it; Alt-drag still adds to Workspace.
+                  the graph (or graph search) always adds it to Workspace without leaving Graph.
+                  The inspector title still fills Search paths on double-click.
                 </span>
               </span>
             </label>

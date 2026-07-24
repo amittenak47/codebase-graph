@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fetchCrgImpact, fetchCrgQuery, fetchCrgStatus } from "../api";
 import { shortName, toRelPath } from "../structuralGraph";
 
@@ -21,7 +21,6 @@ function resultLabel(item) {
 function resultPath(item) {
   if (!item) return null;
   if (typeof item === "string") {
-    // Path-like strings only
     if (item.includes("/") || item.includes("\\") || /\.[a-zA-Z0-9]+$/.test(item)) return item;
     return null;
   }
@@ -31,7 +30,9 @@ function resultPath(item) {
     item.path ||
     item.importer ||
     (typeof item.import_target === "string" &&
-    (item.import_target.includes("/") || item.import_target.includes("\\") || item.import_target.includes(":\\"))
+    (item.import_target.includes("/") ||
+      item.import_target.includes("\\") ||
+      item.import_target.includes(":\\"))
       ? item.import_target
       : null);
   return raw || null;
@@ -49,6 +50,138 @@ function looksLikeFsPath(value) {
     value.includes("\\") ||
     /^[A-Za-z]:[\\/]/.test(value) ||
     /\.(rs|ts|tsx|js|jsx|py|go|java|kt)$/i.test(value)
+  );
+}
+
+/** Turn free-text CRG summaries into a lead + bullet rows. */
+function parseImpactSummary(summary) {
+  const text = (summary || "").trim();
+  if (!text) return { lead: "", items: [] };
+  const chunks = text
+    .split(/\n+|(?=\s+-\s+)/)
+    .map((s) => s.replace(/^\s*-\s*/, "").trim())
+    .filter(Boolean);
+  if (chunks.length <= 1) return { lead: text, items: [] };
+  const lead = chunks[0].replace(/:\s*$/, "");
+  return { lead, items: chunks.slice(1) };
+}
+
+function CrgFold({ title, meta, open, onToggle, children }) {
+  return (
+    <section className={`crg-fold${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        className="crg-fold-toggle"
+        onClick={onToggle}
+        aria-expanded={open}
+      >
+        <span className="crg-fold-title">{title}</span>
+        {meta ? <span className="crg-fold-meta">{meta}</span> : null}
+        <svg
+          className="crg-fold-chevron"
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M2.5 4.5 6 8l3.5-3.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </button>
+      {open ? <div className="crg-fold-body">{children}</div> : null}
+    </section>
+  );
+}
+
+function GraphToggle({
+  mode,
+  graphMode,
+  canShow,
+  payload,
+  originLabel,
+  onShowOnGraph,
+  onExitToOrigin,
+  onExitToCurrentFile,
+  hint,
+}) {
+  const viewingThis = graphMode === mode;
+  if (viewingThis) {
+    return (
+      <div className="crg-graph-toggle">
+        <div className="btn-row">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => onExitToOrigin?.()}
+            title={`Return to the directory focus from when you opened this view (${originLabel})`}
+          >
+            Origin graph
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => onExitToCurrentFile?.()}
+            title="Exit and show the filesystem graph rooted at this file’s folder"
+          >
+            Here in files
+          </button>
+        </div>
+        <p className="field-hint">
+          Origin = focus when you started ({originLabel}). Here = file graph for the selected file.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="crg-graph-toggle">
+      <button
+        type="button"
+        className="btn btn-secondary"
+        disabled={!canShow}
+        onClick={() => onShowOnGraph?.(mode, payload)}
+        title="Animate the file graph out and show this structure on the canvas"
+      >
+        Show on graph
+      </button>
+      {hint ? <p className="field-hint">{hint}</p> : null}
+    </div>
+  );
+}
+
+function PathList({ items, rootPath, onOpenPath, empty, limit = 60 }) {
+  if (!items?.length) return <p className="muted">{empty}</p>;
+  return (
+    <ul className="crg-list">
+      {items.slice(0, limit).map((item, i) => {
+        const label = resultLabel(item);
+        const p = typeof item === "string" ? item : resultPath(item);
+        const raw = p || (typeof item === "string" ? item : item?.path) || label;
+        const rel = looksLikeFsPath(raw) ? toRelPath(raw, rootPath) : null;
+        const shown = rel || (looksLikeFsPath(label) ? displayPath(label, rootPath) : label);
+        return (
+          <li key={`${shown}-${i}`}>
+            {rel ? (
+              <button
+                type="button"
+                className="linkish"
+                title={shown}
+                onClick={() => onOpenPath?.(rel)}
+              >
+                {shown}
+              </button>
+            ) : (
+              <span title={label}>{shown}</span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -71,6 +204,14 @@ export default function CrgInsightPanels({
   const [tests, setTests] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState({
+    impact: true,
+    relations: true,
+    impactDetails: false,
+    importedBy: true,
+    imports: true,
+    tests: false,
+  });
 
   useEffect(() => {
     if (!active || !path) return;
@@ -89,7 +230,6 @@ export default function CrgInsightPanels({
           setTests(null);
           return;
         }
-        // File-level relations: callers_of/callees_of need function symbols and return empty for paths.
         const [imp, importersRes, importsRes, te] = await Promise.all([
           fetchCrgImpact(path, { depth: 2 }),
           fetchCrgQuery("importers_of", path),
@@ -112,10 +252,18 @@ export default function CrgInsightPanels({
     };
   }, [path, active]);
 
+  const summary = useMemo(() => parseImpactSummary(impact?.summary), [impact?.summary]);
+  const impactFiles = impact?.impacted_files || [];
+  const impactNodes = impact?.impacted_nodes || [];
+  const importerCount = importers?.results?.length || 0;
+  const importCount = imports?.results?.length || 0;
+  const testCount = tests?.results?.length || 0;
+
+  const toggle = (key) => setOpen((prev) => ({ ...prev, [key]: !prev[key] }));
+
   if (!path) {
     return <p className="muted">Select a file to see CRG impact and relations.</p>;
   }
-
   if (loading) return <p className="muted">Loading code-review-graph…</p>;
   if (error) return <p className="error-text">{error}</p>;
   if (status && !status.ready) {
@@ -127,163 +275,161 @@ export default function CrgInsightPanels({
     );
   }
 
-  const viewingThis = graphMode === active;
-  const canShow =
-    active === "impact"
-      ? Boolean(impact?.impacted_files?.length || impact?.impacted_nodes?.length || impact?.summary)
-      : Boolean(importers?.results?.length || imports?.results?.length || tests?.results?.length);
   const originLabel =
     structuralOriginFocus === "" || structuralOriginFocus == null
       ? rootName
       : structuralOriginFocus;
 
-  const graphToggle = (
-    <div className="crg-graph-toggle">
-      {viewingThis ? (
-        <>
-          <div className="btn-row">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => onExitToOrigin?.()}
-              title={`Return to the directory focus from when you opened this view (${originLabel})`}
-            >
-              Origin graph
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => onExitToCurrentFile?.()}
-              title="Exit and show the filesystem graph rooted at this file’s folder"
-            >
-              Here in files
-            </button>
-          </div>
-          <p className="field-hint">
-            Origin = focus when you started ({originLabel}). Here = file graph for the selected file.
-          </p>
-        </>
-      ) : (
-        <>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={!canShow}
-            onClick={() =>
-              onShowOnGraph?.(active, {
-                impact,
-                // Map file-level relations into the structural graph caller/callee buckets
-                callers: importers,
-                callees: imports,
-                tests,
-              })
-            }
-            title="Animate the file graph out and show this structure on the canvas"
-          >
-            Show on graph
-          </button>
-          <p className="field-hint">
-            {active === "impact"
-              ? "Impact = blast radius if this file changes (files/symbols within a few hops)."
-              : "Relations = files that import this one, what this file imports, and linked tests."}
-          </p>
-        </>
-      )}
-    </div>
+  const canShowImpact = Boolean(
+    impact?.impacted_files?.length || impact?.impacted_nodes?.length || impact?.summary
   );
+  const canShowRelations = Boolean(importerCount || importCount || testCount);
+  const detailCount = impactFiles.length + impactNodes.length;
 
-  if (active === "impact") {
-    const files = impact?.impacted_files || [];
-    const nodes = impact?.impacted_nodes || [];
-    return (
-      <div className="crg-panel">
-        {graphToggle}
-        <p className="muted">{impact?.summary || "No impact summary."}</p>
+  return (
+    <div className="crg-panel">
+      <CrgFold
+        title="Impact"
+        meta={impactFiles.length ? `${impactFiles.length} files` : null}
+        open={open.impact}
+        onToggle={() => toggle("impact")}
+      >
+        <GraphToggle
+          mode="impact"
+          graphMode={graphMode}
+          canShow={canShowImpact}
+          payload={{ impact }}
+          originLabel={originLabel}
+          onShowOnGraph={onShowOnGraph}
+          onExitToOrigin={onExitToOrigin}
+          onExitToCurrentFile={onExitToCurrentFile}
+          hint="Blast radius if this file changes (files/symbols within a few hops)."
+        />
+
+        {summary.lead || summary.items.length ? (
+          <div className="crg-summary">
+            {summary.lead ? <p className="crg-summary-lead">{summary.lead}</p> : null}
+            {summary.items.length ? (
+              <ul className="crg-stat-list">
+                {summary.items.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : (
+          <p className="muted">No impact summary.</p>
+        )}
+
         {impact?.context_savings ? (
           <p className="field-hint">
             Est. context savings: {impact.context_savings.saved_tokens} tokens (
             {impact.context_savings.saved_percent}%)
           </p>
         ) : null}
-        <p className="section-label">Impacted files</p>
-        {files.length === 0 ? (
-          <p className="muted">None reported.</p>
-        ) : (
-          <ul className="crg-list">
-            {files.slice(0, 60).map((f, i) => {
-              const raw = typeof f === "string" ? f : f.path || resultLabel(f);
-              const rel = toRelPath(raw, rootPath);
-              const label = rel || raw;
-              return (
-                <li key={`${label}-${i}`}>
-                  <button
-                    type="button"
-                    className="linkish"
-                    title={label}
-                    onClick={() => onOpenPath?.(rel || raw)}
-                  >
-                    {label}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <p className="section-label">Impacted nodes</p>
-        {nodes.length === 0 ? (
-          <p className="muted">None reported.</p>
-        ) : (
-          <ul className="crg-list">
-            {nodes.slice(0, 40).map((n, i) => (
-              <li key={i}>{shortName(resultLabel(n)) || resultLabel(n)}</li>
-            ))}
-          </ul>
-        )}
-      </div>
-    );
-  }
 
-  const sections = [
-    { title: "Imported by", data: importers, empty: "No importers indexed for this file." },
-    { title: "Imports", data: imports, empty: "No imports indexed for this file." },
-    { title: "Tests", data: tests, empty: "No linked tests found (CRG tests_for is often empty for paths)." },
-  ];
-  return (
-    <div className="crg-panel">
-      {graphToggle}
-      {sections.map(({ title, data, empty }) => (
-        <div key={title}>
-          <p className="section-label">{title}</p>
-          {!data?.results?.length ? (
-            <p className="muted">{empty}</p>
+        <CrgFold
+          title="Details"
+          meta={detailCount ? `${impactFiles.length} files · ${impactNodes.length} nodes` : "empty"}
+          open={open.impactDetails}
+          onToggle={() => toggle("impactDetails")}
+        >
+          <p className="section-label">Impacted files</p>
+          <PathList
+            items={impactFiles}
+            rootPath={rootPath}
+            onOpenPath={onOpenPath}
+            empty="None reported."
+            limit={60}
+          />
+          <p className="section-label">Impacted nodes</p>
+          {impactNodes.length === 0 ? (
+            <p className="muted">None reported.</p>
           ) : (
-            <ul className="crg-list">
-              {data.results.slice(0, 50).map((item, i) => {
-                const label = resultLabel(item);
-                const p = resultPath(item);
-                const rel = p && looksLikeFsPath(p) ? toRelPath(p, rootPath) : null;
-                const shown = rel || (looksLikeFsPath(label) ? displayPath(label, rootPath) : label);
+            <ul className="crg-list crg-node-list">
+              {impactNodes.slice(0, 40).map((n, i) => {
+                const full = resultLabel(n);
+                const name = shortName(full) || full;
                 return (
-                  <li key={`${title}-${i}`}>
-                    {rel ? (
-                      <button
-                        type="button"
-                        className="linkish"
-                        title={shown}
-                        onClick={() => onOpenPath?.(rel)}
-                      >
-                        {shown}
-                      </button>
-                    ) : (
-                      <span title={label}>{shown}</span>
-                    )}
+                  <li key={i}>
+                    <code className="crg-node-name" title={full}>
+                      {name}
+                    </code>
                   </li>
                 );
               })}
             </ul>
           )}
-        </div>
-      ))}
+        </CrgFold>
+      </CrgFold>
+
+      <CrgFold
+        title="Relations"
+        meta={`${importerCount + importCount + testCount} links`}
+        open={open.relations}
+        onToggle={() => toggle("relations")}
+      >
+        <GraphToggle
+          mode="relations"
+          graphMode={graphMode}
+          canShow={canShowRelations}
+          payload={{
+            callers: importers,
+            callees: imports,
+            tests,
+          }}
+          originLabel={originLabel}
+          onShowOnGraph={onShowOnGraph}
+          onExitToOrigin={onExitToOrigin}
+          onExitToCurrentFile={onExitToCurrentFile}
+          hint="Files that import this one, what this file imports, and linked tests."
+        />
+
+        <CrgFold
+          title="Imported by"
+          meta={String(importerCount)}
+          open={open.importedBy}
+          onToggle={() => toggle("importedBy")}
+        >
+          <PathList
+            items={importers?.results}
+            rootPath={rootPath}
+            onOpenPath={onOpenPath}
+            empty="No importers indexed for this file."
+            limit={50}
+          />
+        </CrgFold>
+
+        <CrgFold
+          title="Imports"
+          meta={String(importCount)}
+          open={open.imports}
+          onToggle={() => toggle("imports")}
+        >
+          <PathList
+            items={imports?.results}
+            rootPath={rootPath}
+            onOpenPath={onOpenPath}
+            empty="No imports indexed for this file."
+            limit={50}
+          />
+        </CrgFold>
+
+        <CrgFold
+          title="Tests"
+          meta={String(testCount)}
+          open={open.tests}
+          onToggle={() => toggle("tests")}
+        >
+          <PathList
+            items={tests?.results}
+            rootPath={rootPath}
+            onOpenPath={onOpenPath}
+            empty="No linked tests found (CRG tests_for is often empty for paths)."
+            limit={50}
+          />
+        </CrgFold>
+      </CrgFold>
     </div>
   );
 }

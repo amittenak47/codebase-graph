@@ -149,8 +149,9 @@ export default function App() {
     setBookmarks((prev) => prev.filter((b) => b.path !== path));
   }, []);
 
-  const openFilePane = useCallback((path, slotIndex = null) => {
+  const openFilePane = useCallback((path, slotIndex = null, opts = {}) => {
     if (!path) return;
+    const stayOnGraph = Boolean(opts?.stayOnGraph);
     setOpenPanes((prev) => {
       const existing = prev.find((p) => p.kind === "file" && p.path === path);
       if (existing) {
@@ -179,7 +180,7 @@ export default function App() {
       }
       return [...prev, pane];
     });
-    if (loadUiSettings().switchToWorkspaceOnOpen) {
+    if (!stayOnGraph && loadUiSettings().switchToWorkspaceOnOpen) {
       setStageMode("workspace");
     }
     const segs = segmentsFromPath(path);
@@ -540,15 +541,15 @@ export default function App() {
     }
   }
 
-  /** Double-click a file on the graph: fill path search and jump to it. */
-  const jumpToFile = useCallback((path, name) => {
-    if (!path && path !== "") return;
+  /** Double-click a file: fill path search and jump to it. */
+  const jumpToFile = useCallback((path, name, kind = "file") => {
+    if (path == null) return;
     const segs = segmentsFromPath(path);
     revealHit(
       {
         path,
         name: name || segs[segs.length - 1] || path,
-        kind: "file",
+        kind: kind === "dir" ? "dir" : "file",
         segments: segs,
       },
       { keepQuery: true, queryText: name || segs[segs.length - 1] || path }
@@ -791,7 +792,7 @@ export default function App() {
               onToggleExpand={onToggleExpand}
               onFocus={onFocus}
               onMore={onMore}
-            onOpenFile={openFilePane}
+            onOpenFile={(path) => openFilePane(path, null, { stayOnGraph: true })}
             onJumpToFile={jumpToFile}
             autoFit={autoFit}
             onAutoFitChange={setAutoFit}
@@ -851,7 +852,7 @@ export default function App() {
                   onToggleExpand={onToggleExpand}
                   onFocus={onFocus}
                   onMore={onMore}
-                  onOpenFile={openFilePane}
+                  onOpenFile={(path) => openFilePane(path, null, { stayOnGraph: true })}
                   onJumpToFile={jumpToFile}
                   autoFit={autoFit}
                   onAutoFitChange={setAutoFit}
@@ -942,6 +943,7 @@ export default function App() {
           onShowOnGraph={showStructuralOnGraph}
           onExitToOrigin={exitStructuralToOrigin}
           onExitToCurrentFile={exitStructuralToCurrentFile}
+          onJumpToFile={jumpToFile}
         />
       </div>
 

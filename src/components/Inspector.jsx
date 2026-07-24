@@ -7,6 +7,8 @@ import {
   notesForPath,
   pathNoteKey,
   selectionNoteKey,
+  isImagePath,
+  mediaUrl,
 } from "../notes";
 import AiChatPanel from "./AiChatPanel";
 import CrgInsightPanels from "./CrgInsightPanels";
@@ -42,6 +44,7 @@ export default function Inspector({
   onShowOnGraph,
   onExitToOrigin,
   onExitToCurrentFile,
+  onJumpToFile,
 }) {
   const node = selectedSegments ? findNode(tree, selectedSegments) : tree;
   const displayName =
@@ -82,7 +85,7 @@ export default function Inspector({
   const isDirty = filePath != null && fileContent !== baselineContent;
 
   useEffect(() => {
-    setTab(kind === "file" ? "code" : "overview");
+    setTab(kind === "file" ? (isImagePath(selectedPath) ? "overview" : "code") : "overview");
     setSelection(null);
     setCtxMenu(null);
     setPendingAiPin(null);
@@ -102,6 +105,14 @@ export default function Inspector({
       setFileContent("");
       setBaselineContent("");
       setFileError("");
+      return;
+    }
+    if (isImagePath(filePath)) {
+      setFileContent("");
+      setBaselineContent("");
+      setFileError("");
+      setFileLoading(false);
+      setFileStatus("");
       return;
     }
     setFileLoading(true);
@@ -398,7 +409,20 @@ export default function Inspector({
             <p className="inspector-lede detail-path">{pathLabel}</p>
           </div>
           <div className="detail-name-wrap">
-            <h3 className="detail-name" tabIndex={0}>
+            <h3
+              className="detail-name"
+              tabIndex={0}
+              title="Double-click to fill Search paths"
+              onDoubleClick={() => {
+                if (selectedPath == null) return;
+                onJumpToFile?.(selectedPath, displayName, kind);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+                if (selectedPath == null) return;
+                onJumpToFile?.(selectedPath, displayName, kind);
+              }}
+            >
               {displayName}
             </h3>
             <div className="detail-meta-tip" role="tooltip">
@@ -512,24 +536,13 @@ export default function Inspector({
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "impact"}
-              className={`ide-tab${tab === "impact" ? " is-active" : ""}`}
-              onClick={() => setTab("impact")}
+              aria-selected={tab === "insights" || tab === "impact" || tab === "relations"}
+              className={`ide-tab${tab === "insights" || tab === "impact" || tab === "relations" ? " is-active" : ""}`}
+              onClick={() => setTab("insights")}
               disabled={kind !== "file"}
-              title="code-review-graph blast radius"
+              title="Impact blast radius and import relations"
             >
-              Impact
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "relations"}
-              className={`ide-tab${tab === "relations" ? " is-active" : ""}`}
-              onClick={() => setTab("relations")}
-              disabled={kind !== "file"}
-              title="Callers, callees, and tests"
-            >
-              Relations
+              Insights
             </button>
             <button
               type="button"
@@ -563,7 +576,16 @@ export default function Inspector({
                       <p>{pathNote.body}</p>
                     </div>
                   )}
-                  {enableFileOutline ? (
+                  {isImagePath(filePath) ? (
+                    <div className="media-preview">
+                      <img
+                        src={mediaUrl(filePath)}
+                        alt={displayName || filePath}
+                        loading="lazy"
+                      />
+                      <p className="field-hint">{filePath}</p>
+                    </div>
+                  ) : enableFileOutline ? (
                     <FileOutline
                       path={filePath}
                       content={fileContent}
@@ -632,6 +654,13 @@ export default function Inspector({
 
           {tab === "code" && kind === "file" && (
             <div className="ide-pane ide-code-pane">
+              {isImagePath(filePath) ? (
+                <div className="media-preview">
+                  <p className="muted">Images open in Overview. Preview:</p>
+                  <img src={mediaUrl(filePath)} alt={displayName || filePath} loading="lazy" />
+                </div>
+              ) : (
+                <>
               {fileLoading && <p className="muted">Loading…</p>}
               {fileError && <p className="error-msg">{fileError}</p>}
               {!fileLoading && !fileError && (
@@ -757,14 +786,16 @@ export default function Inspector({
                   </div>
                 </>
               )}
+                </>
+              )}
             </div>
           )}
 
-          {(tab === "impact" || tab === "relations") && kind === "file" && (
+          {(tab === "insights" || tab === "impact" || tab === "relations") && kind === "file" && (
             <div className="ide-pane">
               <CrgInsightPanels
                 path={filePath}
-                active={tab}
+                active
                 onOpenPath={(p) => onSelectPath?.(p)}
                 rootPath={rootPath}
                 rootName={rootName}

@@ -44,6 +44,20 @@ export function languageFromPath(path) {
   return map[ext] || "plaintext";
 }
 
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif"]);
+
+/** True for common image extensions that Overview can preview. */
+export function isImagePath(path) {
+  if (!path || typeof path !== "string") return false;
+  const ext = (path.split(".").pop() || "").toLowerCase();
+  return IMAGE_EXTS.has(ext);
+}
+
+/** Sandboxed media URL for Overview image preview. */
+export function mediaUrl(path) {
+  return `/api/media?path=${encodeURIComponent(path || "")}`;
+}
+
 /** Path-level note key (empty string = repo root). */
 export function pathNoteKey(path) {
   return path ?? "";

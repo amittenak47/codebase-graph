@@ -5,14 +5,220 @@ export const NODE_GAP = 28;
 export const CHILD_PAGE = 24;
 
 /**
- * Choose Stretch/Depth multipliers so the laid-out nodes fit inside the viewport
- * at zoom ≈ 1 (fixed node size + scalable gaps).
+ * Pack all visible nodes into the current viewport at a fixed zoom.
+ *
+ * Strategy: walk the visible tree, and for each parent's children assign
+ * positions from a flat sibling list with *varying* vertical depths (fan +
+ * wrap) so edges differ in length — not one shared Y per tree-depth rank.
+ * Finally translate so the packed bbox is centered in the open graph window.
  */
-export function computePackSpacing(nodes, wrapW, wrapH, { pad = 64, minS = 0.45, maxS = 6 } = {}) {
+export function computePackedOverrides(
+  nodes,
+  wrapW,
+  wrapH,
+  zoom,
+  {
+    pad = 36,
+    chromeTop = 52,
+    minGapX = 12,
+    minGapY = 22,
+    pan = { x: 0, y: 0 },
+    edges = [],
+  } = {}
+) {
+  const list = (nodes || []).filter((n) => n && n.role !== "exit");
+  if (!list.length || wrapW < 96 || wrapH < 96) return {};
+
+  const z = Math.max(0.2, Number(zoom) || 1);
+  const left = pad;
+  const right = wrapW - pad;
+  const top = pad + chromeTop;
+  const bottom = wrapH - pad;
+  const availW = Math.max(96, (right - left) / z);
+  const availH = Math.max(96, (bottom - top) / z);
+  const viewCX = ((left + right) / 2 - (pan?.x || 0)) / z;
+  const viewCY = ((top + bottom) / 2 - (pan?.y || 0)) / z;
+
+  const byId = new Map(list.map((n) => [n.id, n]));
+  const childrenOf = new Map();
+  const parentOf = new Map();
+  for (const e of edges || []) {
+    if (!e || !byId.has(e.from) || !byId.has(e.to)) continue;
+    parentOf.set(e.to, e.from);
+    if (!childrenOf.has(e.from)) childrenOf.set(e.from, []);
+    childrenOf.get(e.from).push(e.to);
+  }
+  for (const [, kids] of childrenOf) {
+    kids.sort((a, b) => {
+      const na = byId.get(a)?.name || "";
+      const nb = byId.get(b)?.name || "";
+      return String(na).localeCompare(String(nb));
+    });
+  }
+
+  // Roots = visible nodes with no visible parent (focus / orphans).
+  const roots = list.filter((n) => !parentOf.has(n.id));
+  roots.sort((a, b) => {
+    if (a.role === "focus") return -1;
+    if (b.role === "focus") return 1;
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  });
+
+  const pos = new Map(); // id -> { x, y }
+  const colsFit = Math.max(1, Math.floor((availW + minGapX) / (NODE_W + minGapX)));
+
+  /**
+   * Place a sibling list under a parent anchor. Depth (Y) varies across the
+   * list via wrap-rows + a per-index stagger so edges aren't uniform.
+   * Spreads into available width/height instead of clustering tightly.
+   */
+  function placeSiblingList(childIds, anchorX, anchorY) {
+    const n = childIds.length;
+    if (!n) return { maxY: anchorY };
+
+    // Prefer wrapping enough to create depth variation when many siblings.
+    let cols = Math.max(1, Math.min(colsFit, n));
+    if (n >= 6) cols = Math.min(cols, Math.max(3, Math.ceil(Math.sqrt(n * 1.2))));
+    const rows = Math.ceil(n / cols);
+
+    // Spread gaps to use most of the open window (not min-tight clustering).
+    const gapX =
+      cols <= 1
+        ? minGapX
+        : Math.max(minGapX, Math.min(NODE_W * 1.35, (availW - cols * NODE_W) / (cols - 1)));
+    const budgetBelow = Math.max(NODE_H + minGapY, availH * 0.9);
+    let rowPitch =
+      rows <= 1
+        ? NODE_H + Math.max(minGapY, Math.min(72, availH * 0.12))
+        : Math.max(NODE_H + minGapY, Math.min(NODE_H + 96, budgetBelow / rows));
+
+    const blockW = cols * NODE_W + (cols - 1) * gapX;
+    const blockLeft = anchorX + NODE_W / 2 - blockW / 2;
+
+    let maxY = anchorY;
+    for (let i = 0; i < n; i++) {
+      const id = childIds[i];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+
+      const depthJitter = ((i * 5) % 7) * Math.min(14, rowPitch * 0.14);
+      const brick = row % 2 === 1 ? gapX * 0.4 : 0;
+      const fromCenter = col - (cols - 1) / 2;
+      const fanX = fromCenter * Math.max(6, gapX * 0.08);
+      const edgeBoost =
+        Math.abs(fromCenter) * Math.min(22, gapX * 0.12) + row * (rowPitch * 0.1);
+
+      const x = blockLeft + col * (NODE_W + gapX) + brick + fanX;
+      const y = anchorY + NODE_H + Math.max(minGapY, rowPitch * 0.35) + row * rowPitch + depthJitter + edgeBoost;
+
+      pos.set(id, { x, y });
+      maxY = Math.max(maxY, y + NODE_H);
+    }
+    return { maxY };
+  }
+
+  function expand(id) {
+    const p = pos.get(id);
+    if (!p) return;
+    const kids = childrenOf.get(id) || [];
+    if (!kids.length) return;
+    // Sibling list → each child gets its own depth (Y), then recurse.
+    placeSiblingList(kids, p.x, p.y);
+    for (const kid of kids) expand(kid);
+  }
+
+  if (roots.length === 1) {
+    pos.set(roots[0].id, { x: (availW - NODE_W) / 2, y: 0 });
+    expand(roots[0].id);
+  } else if (roots.length > 1) {
+    placeSiblingList(
+      roots.map((r) => r.id),
+      (availW - NODE_W) / 2,
+      -NODE_H - minGapY
+    );
+    for (const r of roots) expand(r.id);
+  }
+
+  // Stragglers not reached via edges — treat as one more varying-depth list.
+  const missing = list.filter((n) => !pos.has(n.id));
+  if (missing.length) {
+    let anchorY = 0;
+    for (const p of pos.values()) anchorY = Math.max(anchorY, p.y);
+    placeSiblingList(
+      missing.map((n) => n.id),
+      (availW - NODE_W) / 2,
+      anchorY
+    );
+  }
+
+  if (!pos.size) return {};
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pos.values()) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x + NODE_W);
+    maxY = Math.max(maxY, p.y + NODE_H);
+  }
+
+  let bw = Math.max(1, maxX - minX);
+  let bh = Math.max(1, maxY - minY);
+  // Expand or shrink so the pack uses most of the open graph window.
+  const fill = 0.92;
+  let scaleX = (availW * fill) / bw;
+  let scaleY = (availH * fill) / bh;
+  scaleX = Math.max(0.25, Math.min(4, scaleX));
+  scaleY = Math.max(0.25, Math.min(4, scaleY));
+
+  const packed = [];
+  for (const [id, p] of pos) {
+    packed.push({
+      id,
+      x: minX + (p.x - minX) * scaleX,
+      y: minY + (p.y - minY) * scaleY,
+    });
+  }
+
+  minX = Infinity;
+  minY = Infinity;
+  maxX = -Infinity;
+  maxY = -Infinity;
+  for (const p of packed) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x + NODE_W);
+    maxY = Math.max(maxY, p.y + NODE_H);
+  }
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const dx = viewCX - cx;
+  const dy = viewCY - cy;
+
+  const overrides = {};
+  for (const p of packed) {
+    overrides[p.id] = {
+      x: Number((p.x + dx).toFixed(2)),
+      y: Number((p.y + dy).toFixed(2)),
+    };
+  }
+  return overrides;
+}
+
+/** @deprecated Prefer computePackedOverrides. */
+export function computePackSpacing(
+  nodes,
+  wrapW,
+  wrapH,
+  { pad = 56, minS = 0.35, maxS = 6, zoom = 1 } = {}
+) {
   const list = (nodes || []).filter((n) => n && n.role !== "exit" && n.kind !== "more");
   if (!list.length || wrapW < 96 || wrapH < 96) {
     return { spacingX: 1, spacingY: 1 };
   }
+  const z = Math.max(0.2, Number(zoom) || 1);
   const byDepth = new Map();
   for (const n of list) {
     const d = Number.isFinite(n.depth) ? n.depth : 0;
@@ -22,15 +228,21 @@ export function computePackSpacing(nodes, wrapW, wrapH, { pad = 64, minS = 0.45,
   const depths = [...byDepth.keys()].sort((a, b) => a - b);
   let maxCount = 1;
   for (const d of depths) maxCount = Math.max(maxCount, byDepth.get(d).length);
-  const ranks = Math.max(1, depths.length);
-  const availW = Math.max(96, wrapW - pad * 2);
-  const availH = Math.max(96, wrapH - pad * 2);
+  const minD = depths[0];
+  const maxD = depths[depths.length - 1];
+  const rankSteps = Math.max(1, maxD - minD);
+  const availW = Math.max(96, (wrapW - pad * 2) / z);
+  const availH = Math.max(96, (wrapH - pad * 2) / z);
 
   let sx =
-    maxCount <= 1 ? 1.2 : (availW - maxCount * NODE_W) / Math.max(1, (maxCount - 1) * NODE_GAP);
-  let sy = ranks <= 1 ? 1.1 : (availH - ranks * NODE_H) / Math.max(1, (ranks - 1) * RANK_GAP);
+    maxCount <= 1
+      ? 1.15
+      : (availW - maxCount * NODE_W) / Math.max(1, (maxCount - 1) * NODE_GAP);
+  let sy =
+    rankSteps <= 0
+      ? 1.1
+      : (availH - NODE_H * (rankSteps + 1)) / Math.max(1, rankSteps * RANK_GAP);
 
-  // If nodes alone overflow (too many in a row), clamp to minimum gap — camera may still need to zoom a bit
   sx = Math.min(maxS, Math.max(minS, sx));
   sy = Math.min(maxS, Math.max(minS, sy));
   return { spacingX: Number(sx.toFixed(2)), spacingY: Number(sy.toFixed(2)) };
