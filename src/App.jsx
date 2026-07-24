@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { fetchData, fetchNotes, fetchChats } from "./api";
+import { fetchData, fetchNotes, fetchChats, fetchCrgRelations } from "./api";
 import GraphView from "./graph/GraphView";
 import {
   buildFlatIndex,
@@ -44,6 +44,7 @@ export default function App() {
   const [openPanes, setOpenPanes] = useState([]); // { id, kind: 'file'|'graph', path?, spanRow? }[]
   const [activePaneId, setActivePaneId] = useState(null);
   const [uiSettings, setUiSettings] = useState(() => loadUiSettings());
+  const [relationEdges, setRelationEdges] = useState([]);
 
   function newPaneId(prefix) {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -95,6 +96,26 @@ export default function App() {
     if (!rootName) return;
     saveBookmarks(rootName, bookmarks);
   }, [bookmarks, rootName]);
+
+  useEffect(() => {
+    const path = selectedKind === "file" ? selectedPath : "";
+    const show = uiSettings.showCrgRelationsOverlay !== false;
+    if (!show || !path) {
+      setRelationEdges([]);
+      return;
+    }
+    let cancelled = false;
+    fetchCrgRelations(path)
+      .then((res) => {
+        if (!cancelled) setRelationEdges(Array.isArray(res.edges) ? res.edges : []);
+      })
+      .catch(() => {
+        if (!cancelled) setRelationEdges([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPath, selectedKind, uiSettings.showCrgRelationsOverlay]);
 
   const isBookmarked = useCallback(
     (path) => bookmarks.some((b) => b.path === (path ?? "")),
@@ -663,6 +684,7 @@ export default function App() {
             inspectorCollapsed={inspectorCollapsed}
             searchItems={flatIndex}
             onRevealHit={revealHit}
+            relationEdges={relationEdges}
           />
           ) : (
             <FileWorkspace
@@ -700,6 +722,7 @@ export default function App() {
                   inspectorCollapsed={inspectorCollapsed}
                   searchItems={flatIndex}
                   onRevealHit={revealHit}
+                  relationEdges={relationEdges}
                 />
               )}
             />
@@ -753,6 +776,7 @@ export default function App() {
           onOpenInWorkspace={openFilePane}
           onOpenSettings={() => setSettingsOpen(true)}
           enableFileOutline={Boolean(uiSettings.enableFileOutline && uiSettings.fileOutlineAvailable)}
+          onSelectPath={openPathInInspector}
         />
       </div>
 

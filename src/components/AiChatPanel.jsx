@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { chatCompletion } from "../api";
+import { chatCompletion, fetchCrgContext } from "../api";
 import {
   deleteThread,
   newThread,
@@ -105,20 +105,33 @@ export default function AiChatPanel({
     setBusy(true);
     setError("");
 
-    const system = {
-      role: "system",
-      content: [
-        "You are a coding assistant inside Codebase Graph.",
-        pathKey ? `Current file: ${pathKey}` : "No file selected.",
-        fileContent
-          ? `File contents (may be truncated):\n\`\`\`\n${fileContent.slice(0, 12000)}\n\`\`\``
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-    };
+    const systemParts = [
+      "You are a coding assistant inside Codebase Graph.",
+      pathKey ? `Current file: ${pathKey}` : "No file selected.",
+      fileContent
+        ? `File contents (may be truncated):\n\`\`\`\n${fileContent.slice(0, 12000)}\n\`\`\``
+        : "",
+    ];
 
     try {
+      if (pathKey) {
+        try {
+          const ctx = await fetchCrgContext(pathKey);
+          if (ctx?.context) {
+            systemParts.push(
+              `Structural context from code-review-graph (truncated):\n${String(ctx.context).slice(0, 4000)}`
+            );
+          }
+        } catch {
+          /* CRG optional */
+        }
+      }
+
+      const system = {
+        role: "system",
+        content: systemParts.filter(Boolean).join("\n\n"),
+      };
+
       const cfg = loadLlmSettings();
       if (cfg.provider !== "ollama" && !cfg.apiKey) {
         throw new Error("Add an API key in AI settings (top bar).");

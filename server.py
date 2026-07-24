@@ -12,6 +12,12 @@ Serves:
   GET/PUT  /api/chats
   POST     /api/llm/chat
   GET      /api/meta
+  GET      /api/crg/status
+  POST     /api/crg/build
+  POST     /api/crg/update
+  GET      /api/crg/impact?path=
+  GET      /api/crg/query?pattern=&symbol=
+  GET      /api/crg/relations?path=
   Static:  ./dist if present, else project root (and Vite proxies /api in dev)
 """
 
@@ -20,12 +26,15 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+
+import crg_bridge
 
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 2_000_000
@@ -217,6 +226,56 @@ class Handler(BaseHTTPRequestHandler):
                 return json_response(self, 415, {"error": "binary or non-UTF-8 file"})
             return json_response(self, 200, {"path": rel, "content": text})
 
+        if parsed.path == "/api/crg/status":
+            try:
+                return json_response(self, 200, crg_bridge.status(ROOT))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ready": False, "error": str(exc)})
+
+        if parsed.path == "/api/crg/impact":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            try:
+                depth = int((qs.get("depth") or ["2"])[0])
+            except ValueError:
+                depth = 2
+            try:
+                return json_response(self, 200, crg_bridge.impact(ROOT, rel, depth=depth))
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/crg/query":
+            qs = parse_qs(parsed.query)
+            pattern = unquote((qs.get("pattern") or [""])[0])
+            symbol = unquote((qs.get("symbol") or qs.get("target") or [""])[0])
+            try:
+                return json_response(self, 200, crg_bridge.query(ROOT, pattern, symbol))
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/crg/relations":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            try:
+                return json_response(self, 200, crg_bridge.one_hop_file_edges(ROOT, rel))
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/crg/context":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            try:
+                text = crg_bridge.compact_context_for_ai(ROOT, rel)
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200, {"ok": True, "path": rel, "context": text})
+
         return self.serve_static(parsed.path)
 
     def do_POST(self) -> None:
@@ -236,6 +295,28 @@ class Handler(BaseHTTPRequestHandler):
                 return json_response(self, 502, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"error": str(exc)})
+            return json_response(self, 200, result)
+
+        if parsed.path == "/api/crg/build":
+            skip_flows = payload.get("skipFlows", True)
+            try:
+                result = crg_bridge.build(ROOT, skip_flows=bool(skip_flows))
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ready": False, "error": str(exc)})
+            except subprocess.TimeoutExpired:
+                return json_response(self, 504, {"ready": False, "error": "CRG build timed out"})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ready": False, "error": str(exc)})
+            return json_response(self, 200, result)
+
+        if parsed.path == "/api/crg/update":
+            skip_flows = payload.get("skipFlows", True)
+            try:
+                result = crg_bridge.update(ROOT, skip_flows=bool(skip_flows))
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ready": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ready": False, "error": str(exc)})
             return json_response(self, 200, result)
 
         json_response(self, 404, {"error": "not found"})

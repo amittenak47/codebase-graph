@@ -78,3 +78,64 @@ export async function chatCompletion({ provider, baseUrl, apiKey, model, message
   if (!r.ok) throw new Error(payload.error || `LLM request failed (${r.status})`);
   return payload;
 }
+
+export async function fetchCrgStatus() {
+  const r = await fetch("/api/crg/status");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG status failed (${r.status})`);
+  return payload;
+}
+
+export async function buildCrg({ skipFlows = true } = {}) {
+  const r = await fetch("/api/crg/build", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ skipFlows }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG build failed (${r.status})`);
+  return payload;
+}
+
+export async function updateCrg({ skipFlows = true } = {}) {
+  const r = await fetch("/api/crg/update", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ skipFlows }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG update failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchCrgImpact(path, { depth = 2 } = {}) {
+  const q = new URLSearchParams({ path: path || "", depth: String(depth) });
+  const r = await fetch(`/api/crg/impact?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG impact failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchCrgQuery(pattern, symbol) {
+  const q = new URLSearchParams({ pattern, symbol: symbol || "" });
+  const r = await fetch(`/api/crg/query?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG query failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchCrgRelations(path) {
+  const q = new URLSearchParams({ path: path || "" });
+  const r = await fetch(`/api/crg/relations?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG relations failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchCrgContext(path) {
+  const q = new URLSearchParams({ path: path || "" });
+  const r = await fetch(`/api/crg/context?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG context failed (${r.status})`);
+  return payload;
+}

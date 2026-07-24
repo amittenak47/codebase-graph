@@ -9,6 +9,7 @@ import {
   selectionNoteKey,
 } from "../notes";
 import AiChatPanel from "./AiChatPanel";
+import CrgInsightPanels from "./CrgInsightPanels";
 import FileOutline from "./FileOutline";
 
 export default function Inspector({
@@ -34,6 +35,7 @@ export default function Inspector({
   onOpenInWorkspace,
   onOpenSettings,
   enableFileOutline = false,
+  onSelectPath,
 }) {
   const node = selectedSegments ? findNode(tree, selectedSegments) : tree;
   const displayName =
@@ -510,6 +512,28 @@ export default function Inspector({
             <button
               type="button"
               role="tab"
+              aria-selected={tab === "impact"}
+              className={`ide-tab${tab === "impact" ? " is-active" : ""}`}
+              onClick={() => setTab("impact")}
+              disabled={kind !== "file"}
+              title="code-review-graph blast radius"
+            >
+              Impact
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "relations"}
+              className={`ide-tab${tab === "relations" ? " is-active" : ""}`}
+              onClick={() => setTab("relations")}
+              disabled={kind !== "file"}
+              title="Callers, callees, and tests"
+            >
+              Relations
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={tab === "notes"}
               className={`ide-tab${tab === "notes" ? " is-active" : ""}`}
               onClick={() => setTab("notes")}
@@ -754,6 +778,16 @@ export default function Inspector({
                   </div>
                 </>
               )}
+            </div>
+          )}
+
+          {(tab === "impact" || tab === "relations") && kind === "file" && (
+            <div className="ide-pane">
+              <CrgInsightPanels
+                path={filePath}
+                active={tab}
+                onOpenPath={(p) => onSelectPath?.(p)}
+              />
             </div>
           )}
 

@@ -142,6 +142,7 @@ export default function GraphView({
   inspectorCollapsed = false,
   searchItems = [],
   onRevealHit,
+  relationEdges = [],
 }) {
   const wrapRef = useRef(null);
   const [pan, setPan] = useState({ x: 40, y: 40 });
@@ -985,6 +986,27 @@ export default function GraphView({
               />
             );
           })}
+          {relationEdges
+            .map((e, i) => {
+              const a = displayNodes.find((n) => n.path === e.from || (e.from === "" && n.path === ""));
+              const b = displayNodes.find((n) => n.path === e.to || (e.to === "" && n.path === ""));
+              if (!a || !b) return null;
+              const x1 = a.x + NODE_W / 2;
+              const y1 = a.y + NODE_H / 2;
+              const x2 = b.x + NODE_W / 2;
+              const y2 = b.y + NODE_H / 2;
+              return (
+                <line
+                  key={`rel-${e.kind || "e"}-${i}-${e.from}-${e.to}`}
+                  className="edge-relation"
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                />
+              );
+            })
+            .filter(Boolean)}
           {displayNodes.map((n) => {
             const selected =
               n.kind !== "more" &&

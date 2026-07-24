@@ -1,16 +1,23 @@
 import { useEffect, useState } from "react";
+import { buildCrg, fetchCrgStatus, updateCrg } from "../api";
 import { loadLlmSettings, providerPresets, saveLlmSettings } from "../llmSettings";
 import { loadUiSettings, saveUiSettings } from "../uiSettings";
 
 export default function SettingsModal({ open, onClose, onSaved }) {
   const [form, setForm] = useState(() => loadLlmSettings());
   const [ui, setUi] = useState(() => loadUiSettings());
+  const [crg, setCrg] = useState(null);
+  const [crgBusy, setCrgBusy] = useState(false);
+  const [crgMsg, setCrgMsg] = useState("");
 
   useEffect(() => {
-    if (open) {
-      setForm(loadLlmSettings());
-      setUi(loadUiSettings());
-    }
+    if (!open) return;
+    setForm(loadLlmSettings());
+    setUi(loadUiSettings());
+    setCrgMsg("");
+    fetchCrgStatus()
+      .then(setCrg)
+      .catch((err) => setCrg({ ready: false, error: err.message }));
   }, [open]);
 
   if (!open) return null;
@@ -22,14 +29,58 @@ export default function SettingsModal({ open, onClose, onSaved }) {
   function handleSave(e) {
     e.preventDefault();
     const savedLlm = saveLlmSettings(form);
-    // Outline stays forced off until fileOutlineAvailable is unlocked in a future release
     const savedUi = saveUiSettings({
       ...ui,
+      structuralBackend: "crg",
       enableFileOutline: false,
       fileOutlineAvailable: false,
     });
     onSaved?.({ llm: savedLlm, ui: savedUi });
     onClose();
+  }
+
+  async function refreshCrg() {
+    try {
+      setCrg(await fetchCrgStatus());
+    } catch (err) {
+      setCrg({ ready: false, error: err.message });
+    }
+  }
+
+  async function runBuild() {
+    setCrgBusy(true);
+    setCrgMsg("Building graph (large repos can take several minutes)…");
+    try {
+      const result = await buildCrg({ skipFlows: true });
+      setCrg(result);
+      setCrgMsg(
+        result.ready
+          ? `Ready · ${result.nodes} nodes · ${result.edges} edges · ${result.files} files`
+          : result.error || result.build?.stderr || "Build finished but graph is empty"
+      );
+    } catch (err) {
+      setCrgMsg(err.message);
+    } finally {
+      setCrgBusy(false);
+    }
+  }
+
+  async function runUpdate() {
+    setCrgBusy(true);
+    setCrgMsg("Updating graph…");
+    try {
+      const result = await updateCrg({ skipFlows: true });
+      setCrg(result);
+      setCrgMsg(
+        result.ready
+          ? `Updated · ${result.nodes} nodes · ${result.edges} edges`
+          : result.error || "Update finished but graph is empty"
+      );
+    } catch (err) {
+      setCrgMsg(err.message);
+    } finally {
+      setCrgBusy(false);
+    }
   }
 
   return (
@@ -66,13 +117,11 @@ export default function SettingsModal({ open, onClose, onSaved }) {
                 </span>
               </span>
             </label>
-            <label className="toggle-field is-disabled" title="Disabled until a safe, extension-specific outline ships">
-              <input
-                type="checkbox"
-                checked={false}
-                disabled
-                readOnly
-              />
+            <label
+              className="toggle-field is-disabled"
+              title="Disabled until a safe, extension-specific outline ships"
+            >
+              <input type="checkbox" checked={false} disabled readOnly />
               <span>
                 Parse file Overview (functions / comments)
                 <span className="field-hint">
@@ -82,6 +131,72 @@ export default function SettingsModal({ open, onClose, onSaved }) {
                 </span>
               </span>
             </label>
+          </fieldset>
+
+          <fieldset className="field-group">
+            <legend>Structural backend</legend>
+            <p className="field-hint" style={{ marginTop: 0 }}>
+              Backend: <strong>code-review-graph (CRG)</strong>. CodeGraph can be added later as an
+              alternate — only one indexer at a time.
+            </p>
+            <label className="toggle-field">
+              <input
+                type="checkbox"
+                checked={ui.showCrgRelationsOverlay !== false}
+                onChange={(e) =>
+                  setUi((prev) => ({ ...prev, showCrgRelationsOverlay: e.target.checked }))
+                }
+              />
+              <span>
+                Show CRG relations overlay on graph
+                <span className="field-hint">
+                  When a file is selected, draw one-hop import edges between visible file nodes.
+                </span>
+              </span>
+            </label>
+            <div className="crg-status-box">
+              <p className="muted" style={{ margin: 0 }}>
+                {crg == null
+                  ? "Loading CRG status…"
+                  : crg.ready
+                    ? `Ready · ${crg.nodes} nodes · ${crg.edges} edges · ${crg.files} files`
+                    : crg.installed === false
+                      ? "CRG CLI not installed (see README for .venv setup)"
+                      : `Not ready${crg.error ? ` — ${crg.error}` : " — run Build"}`}
+              </p>
+              {crg?.repo ? (
+                <p className="field-hint" style={{ marginBottom: 0 }}>
+                  Repo: {crg.repo}
+                </p>
+              ) : null}
+              {crgMsg ? <p className="status-msg">{crgMsg}</p> : null}
+              <div className="btn-row" style={{ marginTop: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={crgBusy}
+                  onClick={refreshCrg}
+                >
+                  Refresh status
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={crgBusy}
+                  onClick={runBuild}
+                >
+                  {crgBusy ? "Working…" : "Build graph"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={crgBusy}
+                  onClick={runUpdate}
+                >
+                  Update
+                </button>
+              </div>
+            </div>
           </fieldset>
 
           <p className="muted">

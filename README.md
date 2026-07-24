@@ -1,20 +1,30 @@
 # Codebase Graph
 
 Interactive filesystem graph for **any** repository — expand folders in place, hide
-nodes, pan/zoom, and edit notes or files in the side panel.
+nodes, pan/zoom, and edit notes or files in the side panel. Optional
+**code-review-graph (CRG)** integration adds impact analysis, callers/callees, and
+smarter AI context.
 
 ## Stack
 
 - **React + Vite** — app shell and inspector
 - **SVG graph** — in-place expand (camera preserved)
 - **`generate.py`** — one-shot tree index → `data.json`
-- **`server.py`** — static files + sandboxed `GET/PUT` for files and `notes.json`
+- **`server.py`** — static files + sandboxed APIs + CRG bridge
+- **code-review-graph** — structural index (calls/imports/tests) via `.venv`
 
 ## Quick start
 
 ```bash
 # Index a repo (writes data.json)
 python generate.py --root /path/to/repo
+
+# Optional: structural graph (recommended for large repos)
+python -m venv .venv
+# Windows:
+.\.venv\Scripts\pip install code-review-graph tree-sitter-language-pack
+# macOS/Linux:
+# .venv/bin/pip install code-review-graph tree-sitter-language-pack
 
 # API + static (port 8765)
 python server.py
@@ -24,7 +34,7 @@ npm install
 npm run dev
 ```
 
-Open the URL Vite prints (usually http://127.0.0.1:5173).
+Open the URL Vite prints (usually http://127.0.0.1:5173). In **Settings → Structural backend**, click **Build graph** (first build of a huge monorepo can take minutes).
 
 ### Production-style
 
@@ -38,9 +48,10 @@ python server.py
 
 - **Double-click** a directory to **focus** it — the graph compacts to that subtree (parent stub + children), so deep navigation stays readable.
 - **Drag nodes** to rearrange; use **Stretch** / **Depth** sliders to space the layout; **Reset positions** clears manual placement.
-- **Drag** the background to pan; **scroll** to zoom; **Fit** recenters; **Up** / **Root** / breadcrumbs change focus.
-- Expand/collapse and focus changes **animate** between layouts.
+- **Drag** the background to pan; **scroll** to zoom; **Auto-fit** keeps expands framed; **Up** / **Root** change focus.
 - **Hide** / **Unhide** from the inspector (or Unhide all in the toolbar).
+- **Impact / Relations** tabs (files) — CRG blast radius, callers, callees, tests.
+- **AI** — chats can include a short CRG structural blurb for the active file.
 - **Notes** — edit title/body and Save note (writes `notes.json` via the API).
 - **Files** — when a file is selected, view/edit contents and Save file (writes into the scanned repo root from `data.json`).
 
@@ -51,8 +62,21 @@ python server.py
 | GET | `/api/meta` | Root path / stats |
 | GET/PUT | `/api/notes` | Load/save notes object |
 | GET/PUT | `/api/file?path=` / body `{path,content}` | Load/save UTF-8 file under repo root |
+| GET/PUT | `/api/chats` | Path-scoped AI threads |
+| POST | `/api/llm/chat` | Proxied LLM completion |
+| GET | `/api/crg/status` | CRG ready / node counts |
+| POST | `/api/crg/build` | Full CRG build for `root_path` |
+| POST | `/api/crg/update` | Incremental CRG update |
+| GET | `/api/crg/impact?path=` | Blast radius for a file |
+| GET | `/api/crg/query?pattern=&symbol=` | callers_of / callees_of / … |
+| GET | `/api/crg/relations?path=` | One-hop file edges for overlay |
+| GET | `/api/crg/context?path=` | Compact AI context string |
 
 Paths are sandboxed to `root_path` in `data.json`.
+
+## Later (deferred)
+
+claude-context (semantic search), Serena (LSP edits), CodeGraph as Settings alternate, RPG/ZeroRepo Plan mode — see `docs/MULTI_GRAPH_INTEGRATION.draft.md`.
 
 ## Layout modes for the tool itself
 

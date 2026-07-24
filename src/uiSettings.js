@@ -11,6 +11,10 @@ export const DEFAULT_UI_SETTINGS = {
   enableFileOutline: false,
   /** When true, the Overview outline toggle may be enabled. Kept false while parsing is disabled. */
   fileOutlineAvailable: false,
+  /** Structural intelligence backend (v1: code-review-graph only). */
+  structuralBackend: "crg",
+  /** Draw one-hop CRG import edges on the filesystem graph when a file is selected. */
+  showCrgRelationsOverlay: true,
 };
 
 export function loadUiSettings() {

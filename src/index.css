@@ -1161,6 +1161,14 @@ html[data-theme="dark"] .text-btn.accent {
   transition: opacity 180ms ease;
 }
 
+.edge-relation {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .main {
   grid-template-columns: 1fr minmax(360px, 42vw);
 }
@@ -1809,6 +1817,31 @@ button.linkish {
   color: var(--muted);
   font-weight: 400;
   line-height: 1.35;
+}
+
+.crg-panel .section-label {
+  margin-top: 14px;
+}
+
+.crg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crg-list li {
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.error-text {
+  color: var(--danger, #c44);
+  font-size: 13px;
 }
 
 .ws-drag-chip {

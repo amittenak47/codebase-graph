@@ -1,0 +1,5 @@
+# Install into the project venv (required for reliable tree-sitter probes on Windows):
+#   python -m venv .venv
+#   .venv\Scripts\pip install -r requirements-crg.txt
+code-review-graph>=2.3.0
+tree-sitter-language-pack>=0.7.0
