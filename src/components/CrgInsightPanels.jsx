@@ -8,6 +8,8 @@ function resultLabel(item) {
   return (
     item.name ||
     item.qualified_name ||
+    item.importer ||
+    item.import_target ||
     item.relative_path ||
     item.file ||
     item.path ||
@@ -17,8 +19,22 @@ function resultLabel(item) {
 }
 
 function resultPath(item) {
-  if (!item || typeof item === "string") return null;
-  return item.relative_path || item.file || item.path || null;
+  if (!item) return null;
+  if (typeof item === "string") {
+    // Path-like strings only
+    if (item.includes("/") || item.includes("\\") || /\.[a-zA-Z0-9]+$/.test(item)) return item;
+    return null;
+  }
+  const raw =
+    item.relative_path ||
+    item.file ||
+    item.path ||
+    item.importer ||
+    (typeof item.import_target === "string" &&
+    (item.import_target.includes("/") || item.import_target.includes("\\") || item.import_target.includes(":\\"))
+      ? item.import_target
+      : null);
+  return raw || null;
 }
 
 function displayPath(raw, rootPath) {
@@ -26,19 +42,32 @@ function displayPath(raw, rootPath) {
   return rel || (typeof raw === "string" ? raw : resultLabel(raw));
 }
 
+function looksLikeFsPath(value) {
+  if (!value || typeof value !== "string") return false;
+  return (
+    value.includes("/") ||
+    value.includes("\\") ||
+    /^[A-Za-z]:[\\/]/.test(value) ||
+    /\.(rs|ts|tsx|js|jsx|py|go|java|kt)$/i.test(value)
+  );
+}
+
 export default function CrgInsightPanels({
   path,
   active,
   onOpenPath,
   rootPath = "",
+  rootName = "repo",
   graphMode = "files",
+  structuralOriginFocus = null,
   onShowOnGraph,
-  onExitGraphView,
+  onExitToOrigin,
+  onExitToCurrentFile,
 }) {
   const [status, setStatus] = useState(null);
   const [impact, setImpact] = useState(null);
-  const [callers, setCallers] = useState(null);
-  const [callees, setCallees] = useState(null);
+  const [importers, setImporters] = useState(null);
+  const [imports, setImports] = useState(null);
   const [tests, setTests] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -55,21 +84,22 @@ export default function CrgInsightPanels({
         setStatus(st);
         if (!st.ready) {
           setImpact(null);
-          setCallers(null);
-          setCallees(null);
+          setImporters(null);
+          setImports(null);
           setTests(null);
           return;
         }
-        const [imp, ca, ce, te] = await Promise.all([
+        // File-level relations: callers_of/callees_of need function symbols and return empty for paths.
+        const [imp, importersRes, importsRes, te] = await Promise.all([
           fetchCrgImpact(path, { depth: 2 }),
-          fetchCrgQuery("callers_of", path),
-          fetchCrgQuery("callees_of", path),
+          fetchCrgQuery("importers_of", path),
+          fetchCrgQuery("imports_of", path),
           fetchCrgQuery("tests_for", path),
         ]);
         if (cancelled) return;
         setImpact(imp);
-        setCallers(ca);
-        setCallees(ce);
+        setImporters(importersRes);
+        setImports(importsRes);
         setTests(te);
       } catch (err) {
         if (!cancelled) setError(err.message || String(err));
@@ -101,39 +131,63 @@ export default function CrgInsightPanels({
   const canShow =
     active === "impact"
       ? Boolean(impact?.impacted_files?.length || impact?.impacted_nodes?.length || impact?.summary)
-      : Boolean(callers?.results?.length || callees?.results?.length || tests?.results?.length);
-
-  function toggleGraphView() {
-    if (viewingThis) {
-      onExitGraphView?.();
-      return;
-    }
-    onShowOnGraph?.(active, { impact, callers, callees, tests });
-  }
+      : Boolean(importers?.results?.length || imports?.results?.length || tests?.results?.length);
+  const originLabel =
+    structuralOriginFocus === "" || structuralOriginFocus == null
+      ? rootName
+      : structuralOriginFocus;
 
   const graphToggle = (
     <div className="crg-graph-toggle">
-      <button
-        type="button"
-        className={`btn ${viewingThis ? "btn-primary" : "btn-secondary"}`}
-        disabled={!canShow && !viewingThis}
-        onClick={toggleGraphView}
-        title={
-          viewingThis
-            ? "Return to the filesystem directory graph"
-            : "Animate the file graph out and show this structure on the canvas"
-        }
-      >
-        {viewingThis ? "Back to file graph" : "Show on graph"}
-      </button>
       {viewingThis ? (
-        <p className="field-hint">Graph canvas is in {active} view — switch back anytime.</p>
+        <>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => onExitToOrigin?.()}
+              title={`Return to the directory focus from when you opened this view (${originLabel})`}
+            >
+              Origin graph
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onExitToCurrentFile?.()}
+              title="Exit and show the filesystem graph rooted at this file’s folder"
+            >
+              Here in files
+            </button>
+          </div>
+          <p className="field-hint">
+            Origin = focus when you started ({originLabel}). Here = file graph for the selected file.
+          </p>
+        </>
       ) : (
-        <p className="field-hint">
-          {active === "impact"
-            ? "Impact = blast radius if this file changes (files/symbols within a few hops)."
-            : "Relations = who calls this, what it calls, and linked tests."}
-        </p>
+        <>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={!canShow}
+            onClick={() =>
+              onShowOnGraph?.(active, {
+                impact,
+                // Map file-level relations into the structural graph caller/callee buckets
+                callers: importers,
+                callees: imports,
+                tests,
+              })
+            }
+            title="Animate the file graph out and show this structure on the canvas"
+          >
+            Show on graph
+          </button>
+          <p className="field-hint">
+            {active === "impact"
+              ? "Impact = blast radius if this file changes (files/symbols within a few hops)."
+              : "Relations = files that import this one, what this file imports, and linked tests."}
+          </p>
+        </>
       )}
     </div>
   );
@@ -190,38 +244,38 @@ export default function CrgInsightPanels({
   }
 
   const sections = [
-    { title: "Callers", data: callers },
-    { title: "Callees", data: callees },
-    { title: "Tests", data: tests },
+    { title: "Imported by", data: importers, empty: "No importers indexed for this file." },
+    { title: "Imports", data: imports, empty: "No imports indexed for this file." },
+    { title: "Tests", data: tests, empty: "No linked tests found (CRG tests_for is often empty for paths)." },
   ];
   return (
     <div className="crg-panel">
       {graphToggle}
-      {sections.map(({ title, data }) => (
+      {sections.map(({ title, data, empty }) => (
         <div key={title}>
           <p className="section-label">{title}</p>
           {!data?.results?.length ? (
-            <p className="muted">None found (or not indexed for this path).</p>
+            <p className="muted">{empty}</p>
           ) : (
             <ul className="crg-list">
               {data.results.slice(0, 50).map((item, i) => {
                 const label = resultLabel(item);
                 const p = resultPath(item);
-                const rel = p ? toRelPath(p, rootPath) : null;
-                const shown = rel || displayPath(item, rootPath) || label;
+                const rel = p && looksLikeFsPath(p) ? toRelPath(p, rootPath) : null;
+                const shown = rel || (looksLikeFsPath(label) ? displayPath(label, rootPath) : label);
                 return (
                   <li key={`${title}-${i}`}>
-                    {rel || p ? (
+                    {rel ? (
                       <button
                         type="button"
                         className="linkish"
                         title={shown}
-                        onClick={() => onOpenPath?.(rel || p)}
+                        onClick={() => onOpenPath?.(rel)}
                       >
                         {shown}
                       </button>
                     ) : (
-                      label
+                      <span title={label}>{shown}</span>
                     )}
                   </li>
                 );

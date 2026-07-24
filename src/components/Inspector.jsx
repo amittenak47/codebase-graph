@@ -38,8 +38,10 @@ export default function Inspector({
   onSelectPath,
   rootPath = "",
   graphMode = "files",
+  structuralOriginFocus = null,
   onShowOnGraph,
-  onExitGraphView,
+  onExitToOrigin,
+  onExitToCurrentFile,
 }) {
   const node = selectedSegments ? findNode(tree, selectedSegments) : tree;
   const displayName =
@@ -393,10 +395,7 @@ export default function Inspector({
       <div className="inspector-panel">
         <div className="inspector-header ide-header">
           <div className="ide-header-top">
-            <div>
-              <h2>Inspector</h2>
-              <p className="inspector-lede detail-path">{pathLabel}</p>
-            </div>
+            <p className="inspector-lede detail-path">{pathLabel}</p>
           </div>
           <div className="detail-name-wrap">
             <h3 className="detail-name" tabIndex={0}>
@@ -768,9 +767,12 @@ export default function Inspector({
                 active={tab}
                 onOpenPath={(p) => onSelectPath?.(p)}
                 rootPath={rootPath}
+                rootName={rootName}
                 graphMode={graphMode}
+                structuralOriginFocus={structuralOriginFocus}
                 onShowOnGraph={onShowOnGraph}
-                onExitGraphView={onExitGraphView}
+                onExitToOrigin={onExitToOrigin}
+                onExitToCurrentFile={onExitToCurrentFile}
               />
             </div>
           )}

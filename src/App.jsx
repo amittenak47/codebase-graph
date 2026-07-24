@@ -34,8 +34,10 @@ export default function App() {
   const [overrides, setOverrides] = useState({});
   const [spacingX, setSpacingX] = useState(1.2);
   const [spacingY, setSpacingY] = useState(1.1);
+  const [maxDepthBelow, setMaxDepthBelow] = useState(2);
   const [autoFit, setAutoFit] = useState(true);
   const [fitToWindow, setFitToWindow] = useState(false);
+  const [packToFrame, setPackToFrame] = useState(false);
   const [selectedPath, setSelectedPath] = useState("");
   const [selectedSegments, setSelectedSegments] = useState([]);
   const [selectedKind, setSelectedKind] = useState("dir");
@@ -52,6 +54,8 @@ export default function App() {
   const [structuralGraph, setStructuralGraph] = useState(null);
   const [structuralLoading, setStructuralLoading] = useState(false);
   const [structuralError, setStructuralError] = useState("");
+  /** Directory focus when Impact/Relations graph view was first entered. */
+  const [structuralOriginFocus, setStructuralOriginFocus] = useState(null);
 
   function newPaneId(prefix) {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -202,6 +206,9 @@ export default function App() {
       const centerPath = selectedKind === "file" ? selectedPath : "";
       if (!centerPath || (mode !== "impact" && mode !== "relations")) return;
 
+      // Snapshot the filesystem subroot only when leaving file-graph mode
+      setStructuralOriginFocus((prev) => (graphMode === "files" ? focusPath : prev ?? focusPath));
+
       // Optimistic paint from inspector data when available
       if (payload) {
         const graph = buildStructuralGraph(
@@ -230,26 +237,61 @@ export default function App() {
       setStageMode("graph");
       setAutoFit(true);
     },
-    [selectedPath, selectedKind, rootPath]
+    [selectedPath, selectedKind, rootPath, graphMode, focusPath]
   );
 
-  const exitStructuralGraph = useCallback(() => {
+  const clearStructuralState = useCallback(() => {
     setGraphMode("files");
     setStructuralGraph(null);
     setStructuralLoading(false);
     setStructuralError("");
+    setStructuralOriginFocus(null);
     setAutoFit(true);
   }, []);
+
+  /** Exit structural view and restore the directory focus from when you entered. */
+  const exitStructuralToOrigin = useCallback(() => {
+    const origin = structuralOriginFocus ?? "";
+    clearStructuralState();
+    setFocusPath(origin);
+    setOverrides({});
+    setExpanded((prev) => {
+      let next = expandAncestors(prev, segmentsFromPath(origin));
+      next = new Set(next);
+      next.add(origin);
+      return next;
+    });
+  }, [structuralOriginFocus, clearStructuralState]);
+
+  /** Exit structural view and root the file graph on the currently selected file. */
+  const exitStructuralToCurrentFile = useCallback(() => {
+    const filePath = selectedKind === "file" ? selectedPath : "";
+    const parent = filePath ? parentPath(filePath) ?? "" : focusPath ?? "";
+    clearStructuralState();
+    setFocusPath(parent);
+    setOverrides({});
+    setExpanded((prev) => {
+      let next = expandAncestors(prev, segmentsFromPath(parent));
+      next = new Set(next);
+      next.add(parent);
+      if (filePath) {
+        next = expandAncestors(next, segmentsFromPath(filePath));
+      }
+      return next;
+    });
+    if (filePath) {
+      setSelectedPath(filePath);
+      setSelectedSegments(segmentsFromPath(filePath));
+      setSelectedKind("file");
+    }
+  }, [selectedKind, selectedPath, focusPath, clearStructuralState]);
 
   // Keep Impact/Relations canvas synced when the inspector selection changes
   useEffect(() => {
     if (graphMode !== "impact" && graphMode !== "relations") return undefined;
 
     if (selectedKind !== "file" || !selectedPath) {
-      setGraphMode("files");
-      setStructuralGraph(null);
-      setStructuralLoading(false);
-      setStructuralError("");
+      clearStructuralState();
       return undefined;
     }
 
@@ -284,15 +326,20 @@ export default function App() {
             rootPath
           );
         } else {
-          const [callers, callees, tests] = await Promise.all([
-            fetchCrgQuery("callers_of", selectedPath),
-            fetchCrgQuery("callees_of", selectedPath),
+          const [importers, imports, tests] = await Promise.all([
+            fetchCrgQuery("importers_of", selectedPath),
+            fetchCrgQuery("imports_of", selectedPath),
             fetchCrgQuery("tests_for", selectedPath),
           ]);
           if (cancelled) return;
           graph = buildStructuralGraph(
             "relations",
-            { callers, callees, tests },
+            {
+              // Structural layout uses caller/callee buckets
+              callers: importers,
+              callees: imports,
+              tests,
+            },
             selectedPath,
             rootPath
           );
@@ -469,7 +516,7 @@ export default function App() {
     setPageByPath((prev) => ({ ...prev, [parentPathKey]: page }));
   }, []);
 
-  function revealHit(hit) {
+  function revealHit(hit, { keepQuery = false, queryText = "" } = {}) {
     const focus =
       hit.kind === "dir" ? hit.path : pathKey(hit.segments.slice(0, -1));
     setFocusPath(focus);
@@ -484,8 +531,30 @@ export default function App() {
     setSelectedPath(hit.path);
     setSelectedSegments(hit.segments);
     setSelectedKind(hit.kind);
-    setQuery("");
+    setInspectorCollapsed(false);
+    if (keepQuery) {
+      setQuery(queryText || hit.name || hit.path || "");
+      setSearchIndex(0);
+    } else {
+      setQuery("");
+    }
   }
+
+  /** Double-click a file on the graph: fill path search and jump to it. */
+  const jumpToFile = useCallback((path, name) => {
+    if (!path && path !== "") return;
+    const segs = segmentsFromPath(path);
+    revealHit(
+      {
+        path,
+        name: name || segs[segs.length - 1] || path,
+        kind: "file",
+        segments: segs,
+      },
+      { keepQuery: true, queryText: name || segs[segs.length - 1] || path }
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- revealHit is stable enough for this UI action
+  }, []);
 
   function toggleTheme() {
     const root = document.documentElement;
@@ -715,6 +784,7 @@ export default function App() {
               rootName={rootName}
               spacingX={spacingX}
               spacingY={spacingY}
+              maxDepthBelow={maxDepthBelow}
               overrides={overrides}
               onOverridesChange={setOverrides}
               onSelect={onSelect}
@@ -722,12 +792,16 @@ export default function App() {
               onFocus={onFocus}
               onMore={onMore}
             onOpenFile={openFilePane}
+            onJumpToFile={jumpToFile}
             autoFit={autoFit}
             onAutoFitChange={setAutoFit}
             fitToWindow={fitToWindow}
             onFitToWindowChange={setFitToWindow}
+            packToFrame={packToFrame}
+            onPackToFrameChange={setPackToFrame}
             onSpacingXChange={setSpacingX}
             onSpacingYChange={setSpacingY}
+            onMaxDepthChange={setMaxDepthBelow}
             onResetOverrides={() => setOverrides({})}
             onDock={dockGraphToWorkspace}
             showDock={stageMode === "graph"}
@@ -745,7 +819,9 @@ export default function App() {
             structuralPendingPath={
               graphMode !== "files" && selectedKind === "file" ? selectedPath : ""
             }
-            onExitStructuralView={exitStructuralGraph}
+            structuralOriginFocus={structuralOriginFocus}
+            onExitToOrigin={exitStructuralToOrigin}
+            onExitToCurrentFile={exitStructuralToCurrentFile}
           />
           ) : (
             <FileWorkspace
@@ -768,6 +844,7 @@ export default function App() {
                   rootName={rootName}
                   spacingX={spacingX}
                   spacingY={spacingY}
+                  maxDepthBelow={maxDepthBelow}
                   overrides={overrides}
                   onOverridesChange={setOverrides}
                   onSelect={onSelect}
@@ -775,12 +852,16 @@ export default function App() {
                   onFocus={onFocus}
                   onMore={onMore}
                   onOpenFile={openFilePane}
+                  onJumpToFile={jumpToFile}
                   autoFit={autoFit}
                   onAutoFitChange={setAutoFit}
                   fitToWindow={fitToWindow}
                   onFitToWindowChange={setFitToWindow}
+                  packToFrame={packToFrame}
+                  onPackToFrameChange={setPackToFrame}
                   onSpacingXChange={setSpacingX}
                   onSpacingYChange={setSpacingY}
+                  onMaxDepthChange={setMaxDepthBelow}
                   onResetOverrides={() => setOverrides({})}
                   onDock={dockGraphToWorkspace}
                   showDock={false}
@@ -798,7 +879,9 @@ export default function App() {
                   structuralPendingPath={
                     graphMode !== "files" && selectedKind === "file" ? selectedPath : ""
                   }
-                  onExitStructuralView={exitStructuralGraph}
+                  structuralOriginFocus={structuralOriginFocus}
+                  onExitToOrigin={exitStructuralToOrigin}
+                  onExitToCurrentFile={exitStructuralToCurrentFile}
                 />
               )}
             />
@@ -855,8 +938,10 @@ export default function App() {
           onSelectPath={openPathInInspector}
           rootPath={rootPath}
           graphMode={graphMode}
+          structuralOriginFocus={structuralOriginFocus}
           onShowOnGraph={showStructuralOnGraph}
-          onExitGraphView={exitStructuralGraph}
+          onExitToOrigin={exitStructuralToOrigin}
+          onExitToCurrentFile={exitStructuralToCurrentFile}
         />
       </div>
 

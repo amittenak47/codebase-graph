@@ -78,30 +78,16 @@ export function buildStructuralGraph(mode, payload, centerPath, rootPath = "") {
           item?.relative_path ||
           item?.file ||
           item?.path ||
+          item?.importer ||
+          (typeof item?.import_target === "string" &&
+          (item.import_target.includes("/") ||
+            item.import_target.includes("\\") ||
+            /^[A-Za-z]:/.test(item.import_target))
+            ? item.import_target
+            : null) ||
           "";
-        // Symbol-only results: keep as synthetic node under center file
-        if (!raw) {
-          const name =
-            item?.name || item?.qualified_name || item?.id || String(item).slice(0, 40);
-          const sid = `${center}::${bucket.role}::${name}`;
-          if (!nodes.has(sid)) {
-            nodes.set(sid, {
-              id: sid,
-              path: center,
-              name,
-              kind: "symbol",
-              role: bucket.role,
-              depth: 1,
-            });
-            edges.push({
-              from: bucket.role === "caller" || bucket.role === "test" ? sid : center || "__root__",
-              to: bucket.role === "caller" || bucket.role === "test" ? center || "__root__" : sid,
-              kind: bucket.role,
-            });
-            n += 1;
-          }
-          continue;
-        }
+        // Skip crate/module symbols without a filesystem path (keep lists in the panel only)
+        if (!raw) continue;
         const id = addNode(raw, bucket.role);
         if (!id || id === (center || "__root__")) continue;
         if (bucket.role === "caller" || bucket.role === "test") {

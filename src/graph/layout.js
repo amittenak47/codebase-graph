@@ -4,6 +4,38 @@ export const RANK_GAP = 88;
 export const NODE_GAP = 28;
 export const CHILD_PAGE = 24;
 
+/**
+ * Choose Stretch/Depth multipliers so the laid-out nodes fit inside the viewport
+ * at zoom ≈ 1 (fixed node size + scalable gaps).
+ */
+export function computePackSpacing(nodes, wrapW, wrapH, { pad = 64, minS = 0.45, maxS = 6 } = {}) {
+  const list = (nodes || []).filter((n) => n && n.role !== "exit" && n.kind !== "more");
+  if (!list.length || wrapW < 96 || wrapH < 96) {
+    return { spacingX: 1, spacingY: 1 };
+  }
+  const byDepth = new Map();
+  for (const n of list) {
+    const d = Number.isFinite(n.depth) ? n.depth : 0;
+    if (!byDepth.has(d)) byDepth.set(d, []);
+    byDepth.get(d).push(n);
+  }
+  const depths = [...byDepth.keys()].sort((a, b) => a - b);
+  let maxCount = 1;
+  for (const d of depths) maxCount = Math.max(maxCount, byDepth.get(d).length);
+  const ranks = Math.max(1, depths.length);
+  const availW = Math.max(96, wrapW - pad * 2);
+  const availH = Math.max(96, wrapH - pad * 2);
+
+  let sx =
+    maxCount <= 1 ? 1.2 : (availW - maxCount * NODE_W) / Math.max(1, (maxCount - 1) * NODE_GAP);
+  let sy = ranks <= 1 ? 1.1 : (availH - ranks * NODE_H) / Math.max(1, (ranks - 1) * RANK_GAP);
+
+  // If nodes alone overflow (too many in a row), clamp to minimum gap — camera may still need to zoom a bit
+  sx = Math.min(maxS, Math.max(minS, sx));
+  sy = Math.min(maxS, Math.max(minS, sy));
+  return { spacingX: Number(sx.toFixed(2)), spacingY: Number(sy.toFixed(2)) };
+}
+
 export function pathKey(segments) {
   return segments.join("/");
 }
