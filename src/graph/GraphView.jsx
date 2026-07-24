@@ -3,6 +3,7 @@ import {
   NODE_H,
   NODE_W,
   layoutVisible,
+  layoutStructuralGraph,
   collectVisible,
   parentPath,
 } from "./layout";
@@ -52,7 +53,9 @@ function boundsFromLayout(layout, nodeSubset = null) {
 }
 
 /** Frame world-space bounds inside the canvas (correctly handles non-zero minX/minY). */
-function fitCamera(layout, wrapEl, nodeSubset = null) {
+function fitCamera(layout, wrapEl, nodeSubset = null, opts = {}) {
+  const minZoom = opts.minZoom ?? 0.06;
+  const maxZoom = opts.maxZoom ?? 1.35;
   if (!wrapEl) return { zoom: 1, pan: { x: 40, y: 40 } };
   const w = wrapEl.clientWidth || wrapEl.getBoundingClientRect().width;
   const h = wrapEl.clientHeight || wrapEl.getBoundingClientRect().height;
@@ -65,8 +68,7 @@ function fitCamera(layout, wrapEl, nodeSubset = null) {
   const padY = Math.min(48, Math.max(16, h * 0.03));
   const scaleX = (w - padX * 2) / bw;
   const scaleY = (h - padY * 2) / bh;
-  // Allow deep zoom-out so wide expand rows still fit the window
-  const z = Math.min(1.35, Math.max(0.06, Math.min(scaleX, scaleY)));
+  const z = Math.min(maxZoom, Math.max(minZoom, Math.min(scaleX, scaleY)));
   return {
     zoom: z,
     pan: {
@@ -76,24 +78,42 @@ function fitCamera(layout, wrapEl, nodeSubset = null) {
   };
 }
 
+/** Focus neighborhood at a readable zoom — never shrink labels to fit the whole tree. */
+function fitLegible(layout, wrapEl, focusPath = "") {
+  const nodes = layout?.nodes || [];
+  if (!nodes.length) return fitCamera(layout, wrapEl, null, { minZoom: 0.72, maxZoom: 1.2 });
+
+  const focus =
+    nodes.find((n) => n.role === "focus") ||
+    nodes.find((n) => (n.path ?? "") === (focusPath ?? "")) ||
+    nodes[0];
+  const focusDepth = focus?.depth ?? 0;
+  const neighborhood = nodes.filter((n) => {
+    if (n.role === "focus" || n.role === "parent-stub") return true;
+    if (focus && (n.path ?? "") === (focus.path ?? "")) return true;
+    if (focus && n.depth != null && Math.abs(n.depth - focusDepth) <= 1) return true;
+    return false;
+  });
+  const subset = neighborhood.length >= 2 ? neighborhood : nodes.slice(0, Math.min(24, nodes.length));
+  return fitCamera(layout, wrapEl, subset, { minZoom: 0.72, maxZoom: 1.2 });
+}
+
 /** Prefer framing the expanded neighborhood; fall back to the full visible layout. */
-function fitAfterStructuralChange(prev, next, wrapEl) {
+function fitAfterStructuralChange(prev, next, wrapEl, { legible = false, focusPath = "" } = {}) {
+  if (legible) return fitLegible(next, wrapEl, focusPath);
   if (!prev?.nodes?.length) return fitCamera(next, wrapEl);
   const prevIds = new Set(prev.nodes.map((n) => n.id));
   const newcomers = next.nodes.filter((n) => !prevIds.has(n.id));
   if (!newcomers.length) return fitCamera(next, wrapEl);
 
   const keep = new Set(newcomers.map((n) => n.id));
-  // Include parents linked by edges into newcomers
   for (const e of next.edges || []) {
     if (keep.has(e.to)) keep.add(e.from);
   }
-  // Always keep focus / root anchors so context stays readable
   for (const n of next.nodes) {
     if (n.role === "focus" || n.role === "parent-stub") keep.add(n.id);
   }
   const subset = next.nodes.filter((n) => keep.has(n.id));
-  // If the subset is almost the whole tree, just fit everything
   if (subset.length >= next.nodes.length * 0.85) return fitCamera(next, wrapEl);
   return fitCamera(next, wrapEl, subset);
 }
@@ -136,6 +156,14 @@ export default function GraphView({
   onOpenFile,
   autoFit = true,
   onAutoFitChange,
+  fitToWindow = false,
+  onFitToWindowChange,
+  onSpacingXChange,
+  onSpacingYChange,
+  onResetOverrides,
+  onDock,
+  showDock = false,
+  onFocusRoot,
   onHidePaths,
   onUnhide,
   onUnhideAll,
@@ -143,6 +171,11 @@ export default function GraphView({
   searchItems = [],
   onRevealHit,
   relationEdges = [],
+  structuralGraph = null,
+  structuralLoading = false,
+  structuralError = "",
+  structuralPendingPath = "",
+  onExitStructuralView,
 }) {
   const wrapRef = useRef(null);
   const [pan, setPan] = useState({ x: 40, y: 40 });
@@ -155,6 +188,8 @@ export default function GraphView({
   const didInitialFit = useRef(false);
   const autoFitRef = useRef(autoFit);
   const onAutoFitChangeRef = useRef(onAutoFitChange);
+  const fitToWindowRef = useRef(fitToWindow);
+  const onFitToWindowChangeRef = useRef(onFitToWindowChange);
   const workspaceDrag = useRef(null);
   const [wsDragLabel, setWsDragLabel] = useState(null);
   const [selectMode, setSelectMode] = useState(false);
@@ -182,6 +217,12 @@ export default function GraphView({
   useEffect(() => {
     onAutoFitChangeRef.current = onAutoFitChange;
   }, [onAutoFitChange]);
+  useEffect(() => {
+    fitToWindowRef.current = fitToWindow;
+  }, [fitToWindow]);
+  useEffect(() => {
+    onFitToWindowChangeRef.current = onFitToWindowChange;
+  }, [onFitToWindowChange]);
   useEffect(() => {
     selectModeRef.current = selectMode;
   }, [selectMode]);
@@ -270,10 +311,28 @@ export default function GraphView({
     if (!hiddenList.length) setHiddenOpen(false);
   }, [hiddenList.length]);
 
-  function releaseAutoFit() {
+  function releaseCameraLocks() {
     if (performance.now() < ignoreReleaseUntil.current) return;
     if (nodePointerActive.current) return;
     if (autoFitRef.current && onAutoFitChangeRef.current) onAutoFitChangeRef.current(false);
+    if (fitToWindowRef.current && onFitToWindowChangeRef.current) onFitToWindowChangeRef.current(false);
+  }
+
+  function cameraForLayout(layout, { focusChanged = false, prev = null } = {}) {
+    if (autoFitRef.current) {
+      return focusChanged || !prev
+        ? fitLegible(layout, wrapRef.current, focusPath)
+        : fitAfterStructuralChange(prev, layout, wrapRef.current, {
+            legible: true,
+            focusPath,
+          });
+    }
+    if (fitToWindowRef.current) {
+      return focusChanged || !prev
+        ? fitCamera(layout, wrapRef.current)
+        : fitAfterStructuralChange(prev, layout, wrapRef.current);
+    }
+    return null;
   }
 
   function clientToWorld(clientX, clientY) {
@@ -329,6 +388,9 @@ export default function GraphView({
   }
 
   const targetLayout = useMemo(() => {
+    if (structuralGraph?.nodes?.length) {
+      return layoutStructuralGraph(structuralGraph, { spacingX, spacingY });
+    }
     const { nodes, edges } = collectVisible(tree, expanded, hidden, pageByPath, {
       focusPath,
       maxDepthBelow: 2,
@@ -339,7 +401,7 @@ export default function GraphView({
       spacingY,
       overrides: {},
     });
-  }, [tree, expanded, hidden, pageByPath, focusPath, spacingX, spacingY]);
+  }, [structuralGraph, tree, expanded, hidden, pageByPath, focusPath, spacingX, spacingY]);
 
   const structuralKey = useMemo(
     () =>
@@ -350,9 +412,20 @@ export default function GraphView({
         expanded: [...expanded].sort(),
         hidden: [...hidden].sort(),
         pageByPath,
+        structuralMode: structuralGraph?.mode || null,
+        structuralIds: structuralGraph?.nodes?.map((n) => n.id) || null,
         ids: targetLayout.nodes.map((n) => n.id),
       }),
-    [focusPath, spacingX, spacingY, expanded, hidden, pageByPath, targetLayout.nodes]
+    [
+      focusPath,
+      spacingX,
+      spacingY,
+      expanded,
+      hidden,
+      pageByPath,
+      structuralGraph,
+      targetLayout.nodes,
+    ]
   );
 
   const animateCameraTo = useCallback((to, duration = ANIM_MS) => {
@@ -373,19 +446,27 @@ export default function GraphView({
   }, []);
 
   const applyFit = useCallback(
-    (animate = false) => {
+    (animate = false, mode = "auto") => {
       const run = () => {
-        const cam = fitCamera(targetLayout, wrapRef.current);
+        let cam;
+        if (mode === "window") {
+          cam = fitCamera(targetLayout, wrapRef.current);
+        } else if (mode === "legible") {
+          cam = fitLegible(targetLayout, wrapRef.current, focusPath);
+        } else {
+          cam =
+            cameraForLayout(targetLayout, { focusChanged: true }) ||
+            fitLegible(targetLayout, wrapRef.current, focusPath);
+        }
         if (animate) animateCameraTo(cam);
         else {
           setZoom(cam.zoom);
           setPan(cam.pan);
         }
       };
-      // Wait for CSS grid / inspector width to settle
       requestAnimationFrame(() => requestAnimationFrame(run));
     },
-    [targetLayout, animateCameraTo]
+    [targetLayout, animateCameraTo, focusPath]
   );
 
   // Structural transition: fly-out exits, morph/keep survivors, appear entrants + camera fit
@@ -408,7 +489,9 @@ export default function GraphView({
       setDisplayNodes(nodes);
       setDisplayEdges(edgesFor(nodes, next.edges));
       prevLayoutRef.current = next;
-      const cam = fitCamera(next, wrapRef.current);
+      const cam =
+        cameraForLayout(next, { focusChanged: true }) ||
+        fitLegible(next, wrapRef.current, focusPath);
       setZoom(cam.zoom);
       setPan(cam.pan);
       didInitialFit.current = true;
@@ -436,16 +519,13 @@ export default function GraphView({
         };
       });
 
-    // Reframe when Auto-fit is on (global ON keeps expands/focus framed in the window)
     const duration = focusChanged ? ANIM_MS + 80 : ANIM_MS;
-    if (autoFitRef.current) {
+    if (autoFitRef.current || fitToWindowRef.current) {
       ignoreReleaseUntil.current = performance.now() + duration + 120;
       const fitNow = () => {
-        if (!autoFitRef.current) return;
-        const cam = focusChanged
-          ? fitCamera(next, wrapRef.current)
-          : fitAfterStructuralChange(prev, next, wrapRef.current);
-        animateCameraTo(cam, duration);
+        if (!autoFitRef.current && !fitToWindowRef.current) return;
+        const cam = cameraForLayout(next, { focusChanged, prev });
+        if (cam) animateCameraTo(cam, duration);
       };
       requestAnimationFrame(() => requestAnimationFrame(fitNow));
     }
@@ -536,8 +616,23 @@ export default function GraphView({
   useEffect(() => {
     const wasOn = prevAutoFit.current;
     prevAutoFit.current = autoFit;
-    if (autoFit && !wasOn && didInitialFit.current) applyFit(true);
-  }, [autoFit, applyFit]);
+    if (autoFit && !wasOn && didInitialFit.current) {
+      if (fitToWindow) onFitToWindowChange?.(false);
+      ignoreReleaseUntil.current = performance.now() + 200;
+      applyFit(true, "legible");
+    }
+  }, [autoFit, fitToWindow, onFitToWindowChange, applyFit]);
+
+  const prevFitToWindow = useRef(fitToWindow);
+  useEffect(() => {
+    const wasOn = prevFitToWindow.current;
+    prevFitToWindow.current = fitToWindow;
+    if (fitToWindow && !wasOn && didInitialFit.current) {
+      if (autoFit) onAutoFitChange?.(false);
+      ignoreReleaseUntil.current = performance.now() + 200;
+      applyFit(true, "window");
+    }
+  }, [fitToWindow, autoFit, onAutoFitChange, applyFit]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -602,7 +697,7 @@ export default function GraphView({
       // Only unlock Auto-fit on a real background pan, not click jitter
       if (!canvasDrag.current.moved && dist > 10) {
         canvasDrag.current.moved = true;
-        releaseAutoFit();
+        releaseCameraLocks();
       }
       if (!canvasDrag.current.moved) return;
       setPan({
@@ -665,7 +760,7 @@ export default function GraphView({
     };
     const onWheel = (ev) => {
       ev.preventDefault();
-      releaseAutoFit();
+      releaseCameraLocks();
       const rect = el.getBoundingClientRect();
       const mx = ev.clientX - rect.left;
       const my = ev.clientY - rect.top;
@@ -715,10 +810,11 @@ export default function GraphView({
   }, [applyFit]);
 
   useEffect(() => {
-    if (!didInitialFit.current || !autoFit) return;
+    if (!didInitialFit.current) return;
+    if (!autoFit && !fitToWindow) return;
     ignoreReleaseUntil.current = performance.now() + 200;
-    applyFit(true);
-  }, [inspectorCollapsed, autoFit, applyFit]);
+    applyFit(true, autoFit ? "legible" : "window");
+  }, [inspectorCollapsed, autoFit, fitToWindow, applyFit]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -727,7 +823,7 @@ export default function GraphView({
     let lastW = el.clientWidth;
     let lastH = el.clientHeight;
     const ro = new ResizeObserver(() => {
-      if (!autoFitRef.current) return;
+      if (!autoFitRef.current && !fitToWindowRef.current) return;
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
@@ -735,9 +831,9 @@ export default function GraphView({
       lastH = h;
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (!autoFitRef.current) return;
+        if (!autoFitRef.current && !fitToWindowRef.current) return;
         ignoreReleaseUntil.current = performance.now() + 150;
-        applyFit(false);
+        applyFit(false, autoFitRef.current ? "legible" : "window");
       }, 60);
     });
     ro.observe(el);
@@ -845,8 +941,36 @@ export default function GraphView({
     wrapRef.current.setPointerCapture(ev.pointerId);
   }
 
+  const inStructuralMode = Boolean(structuralGraph) || structuralLoading || Boolean(structuralError);
+
   return (
-    <div className={`canvas-wrap${selectMode ? " is-selecting" : ""}`} ref={wrapRef}>
+    <div
+      className={`canvas-wrap${selectMode ? " is-selecting" : ""}${inStructuralMode ? " is-structural" : ""}${structuralLoading ? " is-structural-loading" : ""}`}
+      ref={wrapRef}
+    >
+      {inStructuralMode ? (
+        <div className="structural-banner">
+          <span>
+            {structuralLoading
+              ? `Loading ${structuralGraph?.mode || "impact"} · ${structuralPendingPath || "…"}`
+              : structuralError
+                ? `Failed · ${structuralError}`
+                : `${structuralGraph?.mode === "relations" ? "Relations view" : "Impact view"}${
+                    structuralGraph?.center ? ` · ${structuralGraph.center}` : ""
+                  }`}
+          </span>
+          <button type="button" className="btn btn-secondary" onClick={() => onExitStructuralView?.()}>
+            Back to file graph
+          </button>
+        </div>
+      ) : null}
+      {structuralLoading ? (
+        <div className="structural-loading" aria-live="polite">
+          <div className="structural-spinner" aria-hidden="true" />
+          <p>Updating graph for selected file…</p>
+          {structuralPendingPath ? <p className="muted">{structuralPendingPath}</p> : null}
+        </div>
+      ) : null}
       <div className="graph-chrome">
         <label className="graph-search">
           <span className="graph-search-icon" aria-hidden="true">
@@ -871,39 +995,6 @@ export default function GraphView({
             </span>
           )}
         </label>
-        <div className="graph-select-bar">
-          <button
-            type="button"
-            className={`text-btn${selectMode ? " accent" : ""}`}
-            onClick={() => setSelectMode((v) => !v)}
-            title="Drag a box to select nodes (or hold Shift while dragging)"
-            aria-pressed={selectMode}
-          >
-            Select
-          </button>
-          {multiSelected.size > 0 && (
-            <>
-              <span className="graph-select-count">{multiSelected.size} selected</span>
-              <button type="button" className="text-btn accent" onClick={hideMultiSelected} title="Hide selected (H)">
-                Hide
-              </button>
-              <button type="button" className="text-btn" onClick={() => setMultiSelected(new Set())}>
-                Clear
-              </button>
-            </>
-          )}
-          {hiddenList.length > 0 && (
-            <button
-              type="button"
-              className={`text-btn${hiddenOpen ? " accent" : ""}`}
-              onClick={() => setHiddenOpen((v) => !v)}
-              aria-expanded={hiddenOpen}
-              title="Show hidden nodes"
-            >
-              Hidden ({hiddenList.length}) {hiddenOpen ? "▾" : "▸"}
-            </button>
-          )}
-        </div>
         {hiddenOpen && hiddenList.length > 0 && (
           <div className="graph-hidden-panel">
             <div className="graph-hidden-toolbar">
@@ -972,9 +1063,147 @@ export default function GraphView({
           </ul>
         )}
       </div>
+
+      <div className="graph-view-chrome" aria-label="View controls">
+        <div className="graph-view-panel">
+          <p className="graph-view-label">View</p>
+          <label className="spacing-control spacing-control-stack" title="Horizontal spacing between nodes">
+            <span>Stretch {spacingX.toFixed(1)}</span>
+            <input
+              type="range"
+              min="0.5"
+              max="6"
+              step="0.1"
+              value={spacingX}
+              onChange={(e) => onSpacingXChange?.(Number(e.target.value))}
+            />
+          </label>
+          <label className="spacing-control spacing-control-stack" title="Vertical spacing between ranks">
+            <span>Depth {spacingY.toFixed(1)}</span>
+            <input
+              type="range"
+              min="0.5"
+              max="5"
+              step="0.1"
+              value={spacingY}
+              onChange={(e) => onSpacingYChange?.(Number(e.target.value))}
+            />
+          </label>
+          <div className="graph-view-actions">
+            <button
+              type="button"
+              className={`text-btn${autoFit ? " accent" : ""}`}
+              onClick={() => onAutoFitChange?.(!autoFit)}
+              title="Keep the focus neighborhood readable (min zoom). Pan/zoom turns this off."
+              aria-pressed={autoFit}
+            >
+              Auto-fit
+            </button>
+            <button
+              type="button"
+              className={`text-btn${fitToWindow ? " accent" : ""}`}
+              onClick={() => onFitToWindowChange?.(!fitToWindow)}
+              title="Shrink/grow the camera so the entire visible graph fits in the window. Pan/zoom turns this off."
+              aria-pressed={fitToWindow}
+            >
+              Fit to window
+            </button>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => onResetOverrides?.()}
+              title="Clear dragged node positions"
+            >
+              Reset
+            </button>
+            {showDock ? (
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => onDock?.()}
+                title="Put this graph into a workspace pane"
+              >
+                Dock
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      <div className="graph-nav-chrome" aria-label="Navigate and select">
+        <div className="graph-select-bar">
+          <button
+            type="button"
+            className="text-btn"
+            disabled={!focusPath}
+            onClick={() => onFocus(parentPath(focusPath) ?? "")}
+            title="Focus parent directory"
+          >
+            Up
+          </button>
+          <button
+            type="button"
+            className="text-btn"
+            onClick={() => onFocusRoot?.()}
+            title="Focus repository root"
+          >
+            Root
+          </button>
+          <span className="graph-nav-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`text-btn${selectMode ? " accent" : ""}`}
+            onClick={() => setSelectMode((v) => !v)}
+            title="Drag a box to select nodes (or hold Shift while dragging)"
+            aria-pressed={selectMode}
+          >
+            Select
+          </button>
+          {multiSelected.size > 0 && (
+            <>
+              <span className="graph-select-count">{multiSelected.size} selected</span>
+              <button type="button" className="text-btn accent" onClick={hideMultiSelected} title="Hide selected (H)">
+                Hide
+              </button>
+              <button type="button" className="text-btn" onClick={() => setMultiSelected(new Set())}>
+                Clear
+              </button>
+            </>
+          )}
+          {hiddenList.length > 0 && (
+            <button
+              type="button"
+              className={`text-btn${hiddenOpen ? " accent" : ""}`}
+              onClick={() => setHiddenOpen((v) => !v)}
+              aria-expanded={hiddenOpen}
+              title="Show hidden nodes"
+            >
+              Hidden ({hiddenList.length}) {hiddenOpen ? "▾" : "▸"}
+            </button>
+          )}
+        </div>
+      </div>
       <svg id="graph" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Directory graph">
         <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
           {displayEdges.map((e) => {
+            if (e.structural || targetLayout.structural) {
+              const mx = (e.x1 + e.x2) / 2;
+              const my = (e.y1 + e.y2) / 2;
+              const dx = e.x2 - e.x1;
+              const dy = e.y2 - e.y1;
+              const len = Math.hypot(dx, dy) || 1;
+              const ox = (-dy / len) * Math.min(48, len * 0.12);
+              const oy = (dx / len) * Math.min(48, len * 0.12);
+              return (
+                <path
+                  key={`${e.from}->${e.to}-${e.kind || "e"}`}
+                  className={`edge edge-structural edge-${e.kind || "link"}`}
+                  d={`M ${e.x1} ${e.y1} Q ${mx + ox} ${my + oy} ${e.x2} ${e.y2}`}
+                  fill="none"
+                  opacity={e.opacity ?? 1}
+                />
+              );
+            }
             const midY = (e.y1 + e.y2) / 2;
             return (
               <path
@@ -986,27 +1215,28 @@ export default function GraphView({
               />
             );
           })}
-          {relationEdges
-            .map((e, i) => {
-              const a = displayNodes.find((n) => n.path === e.from || (e.from === "" && n.path === ""));
-              const b = displayNodes.find((n) => n.path === e.to || (e.to === "" && n.path === ""));
-              if (!a || !b) return null;
-              const x1 = a.x + NODE_W / 2;
-              const y1 = a.y + NODE_H / 2;
-              const x2 = b.x + NODE_W / 2;
-              const y2 = b.y + NODE_H / 2;
-              return (
-                <line
-                  key={`rel-${e.kind || "e"}-${i}-${e.from}-${e.to}`}
-                  className="edge-relation"
-                  x1={x1}
-                  y1={y1}
-                  x2={x2}
-                  y2={y2}
-                />
-              );
-            })
-            .filter(Boolean)}
+          {!structuralGraph &&
+            relationEdges
+              .map((e, i) => {
+                const a = displayNodes.find((n) => n.path === e.from || (e.from === "" && n.path === ""));
+                const b = displayNodes.find((n) => n.path === e.to || (e.to === "" && n.path === ""));
+                if (!a || !b) return null;
+                const x1 = a.x + NODE_W / 2;
+                const y1 = a.y + NODE_H / 2;
+                const x2 = b.x + NODE_W / 2;
+                const y2 = b.y + NODE_H / 2;
+                return (
+                  <line
+                    key={`rel-${e.kind || "e"}-${i}-${e.from}-${e.to}`}
+                    className="edge-relation"
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                  />
+                );
+              })
+              .filter(Boolean)}
           {displayNodes.map((n) => {
             const selected =
               n.kind !== "more" &&
@@ -1021,6 +1251,7 @@ export default function GraphView({
               n.role === "parent-stub" ? "is-parent" : "",
               n.role === "exit" ? "is-exit" : "",
               n.expanded ? "is-expanded" : "",
+              n.structRole ? `is-struct-${n.structRole}` : "",
               selected ? "is-selected" : "",
               multi ? "is-multi-selected" : "",
               searchHit ? "is-search-hit" : "",
@@ -1029,7 +1260,12 @@ export default function GraphView({
               .join(" ");
 
             let sub = "file";
-            if (n.kind === "dir") {
+            if (n.structRole === "center") sub = structuralGraph?.mode === "relations" ? "selected file" : "changed file";
+            else if (n.structRole === "impact") sub = "impacted";
+            else if (n.structRole === "caller") sub = "caller";
+            else if (n.structRole === "callee") sub = "callee";
+            else if (n.structRole === "test") sub = "test";
+            else if (n.kind === "dir") {
               if (n.role === "parent-stub") sub = "click to go up";
               else if (n.role === "focus")
                 sub = `${n.counts?.dirs ?? 0} dirs · ${n.counts?.files ?? 0} files`;
@@ -1059,6 +1295,11 @@ export default function GraphView({
                   }
                   startNodeDrag(ev, n, {
                     onClick: () => {
+                      if (structuralGraph) {
+                        const segs = (n.path || "").split("/").filter(Boolean);
+                        onSelect(n.path ?? "", segs, "file");
+                        return;
+                      }
                       if (n.role === "parent-stub") {
                         onFocus(parentPath(focusPath) ?? "");
                         onSelect(n.path, n.segments, "dir");
@@ -1067,6 +1308,14 @@ export default function GraphView({
                       onSelect(n.path, n.segments, n.kind);
                     },
                     onDoubleClick: () => {
+                      if (structuralGraph) {
+                        if (n.path) {
+                          const segs = n.path.split("/").filter(Boolean);
+                          onSelect(n.path, segs, "file");
+                          onOpenFile?.(n.path);
+                        }
+                        return;
+                      }
                       if (n.kind === "dir" && n.role !== "parent-stub") {
                         enterDirectory(n);
                       } else if (n.kind === "file") {
@@ -1101,11 +1350,14 @@ export default function GraphView({
         </g>
       </svg>
       <div className="hint">
-        Double-click a folder to zoom in · search above to jump · Shift-click / Select to multi-hide · Alt-drag file to workspace
+        {structuralGraph
+          ? "Impact / Relations structural view · click a node to inspect · Back to file graph to exit"
+          : "Double-click a folder to zoom in · search above to jump · Shift-click / Select to multi-hide · Alt-drag file to workspace"}
       </div>
       <div className="stage-meta-float">
-        focus: {focusPath || rootName} · {displayNodes.filter((n) => n.kind !== "more" && n.role !== "exit").length}{" "}
-        nodes
+        {structuralGraph
+          ? `${structuralGraph.mode} · ${displayNodes.filter((n) => n.role !== "exit").length} nodes`
+          : `focus: ${focusPath || rootName} · ${displayNodes.filter((n) => n.kind !== "more" && n.role !== "exit").length} nodes`}
       </div>
       {marquee && (() => {
         const rect = wrapRef.current?.getBoundingClientRect();

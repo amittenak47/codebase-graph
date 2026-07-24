@@ -36,6 +36,10 @@ export default function Inspector({
   onOpenSettings,
   enableFileOutline = false,
   onSelectPath,
+  rootPath = "",
+  graphMode = "files",
+  onShowOnGraph,
+  onExitGraphView,
 }) {
   const node = selectedSegments ? findNode(tree, selectedSegments) : tree;
   const displayName =
@@ -58,6 +62,7 @@ export default function Inspector({
   const [fileError, setFileError] = useState("");
   const [fileLoading, setFileLoading] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
+  const [showDiff, setShowDiff] = useState(false);
   const [selection, setSelection] = useState(null);
   const [selTitle, setSelTitle] = useState("");
   const [selBody, setSelBody] = useState("");
@@ -79,6 +84,7 @@ export default function Inspector({
     setSelection(null);
     setCtxMenu(null);
     setPendingAiPin(null);
+    setShowDiff(false);
   }, [selectedPath, kind]);
 
   useEffect(() => {
@@ -392,39 +398,44 @@ export default function Inspector({
               <p className="inspector-lede detail-path">{pathLabel}</p>
             </div>
           </div>
-          <h3 className="detail-name">{displayName}</h3>
-          <div className="pill-row">
-            <span className="pill">
-              Type <strong>{kind}</strong>
-            </span>
-            {counts && (
-              <>
-                <span className="pill">
-                  Children <strong>{counts.total}</strong>
-                </span>
-                <span className="pill">
-                  Dirs <strong>{counts.dirs}</strong>
-                </span>
-                <span className="pill">
-                  Files <strong>{counts.files}</strong>
-                </span>
-              </>
-            )}
-            {isDirty && (
-              <span className="pill pill-warn">
-                Diff <strong>unsaved</strong>
-              </span>
-            )}
-            {pathNote && (
-              <span className="pill">
-                Note <strong>yes</strong>
-              </span>
-            )}
-            {selections.length > 0 && (
-              <span className="pill">
-                Line notes <strong>{selections.length}</strong>
-              </span>
-            )}
+          <div className="detail-name-wrap">
+            <h3 className="detail-name" tabIndex={0}>
+              {displayName}
+            </h3>
+            <div className="detail-meta-tip" role="tooltip">
+              <div className="detail-meta-grid">
+                <span className="detail-meta-key">Type</span>
+                <span className="detail-meta-val">{kind}</span>
+                {counts && (
+                  <>
+                    <span className="detail-meta-key">Children</span>
+                    <span className="detail-meta-val">{counts.total}</span>
+                    <span className="detail-meta-key">Dirs</span>
+                    <span className="detail-meta-val">{counts.dirs}</span>
+                    <span className="detail-meta-key">Files</span>
+                    <span className="detail-meta-val">{counts.files}</span>
+                  </>
+                )}
+                {isDirty && (
+                  <>
+                    <span className="detail-meta-key">Diff</span>
+                    <span className="detail-meta-val is-warn">unsaved</span>
+                  </>
+                )}
+                {pathNote && (
+                  <>
+                    <span className="detail-meta-key">Note</span>
+                    <span className="detail-meta-val">yes</span>
+                  </>
+                )}
+                {selections.length > 0 && (
+                  <>
+                    <span className="detail-meta-key">Line notes</span>
+                    <span className="detail-meta-val">{selections.length}</span>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="inspector-actions">
@@ -497,17 +508,7 @@ export default function Inspector({
               onClick={() => setTab("code")}
               disabled={kind !== "file"}
             >
-              Code
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "diff"}
-              className={`ide-tab${tab === "diff" ? " is-active" : ""}`}
-              onClick={() => setTab("diff")}
-              disabled={kind !== "file"}
-            >
-              Differences{isDirty ? " •" : ""}
+              Code{isDirty ? " •" : ""}
             </button>
             <button
               type="button"
@@ -640,6 +641,13 @@ export default function Inspector({
                     <div className="code-toolbar-left">
                       <span className="code-lang">{languageFromPath(filePath)}</span>
                       {isDirty && <span className="dirty-badge">Unsaved</span>}
+                      {showDiff && (
+                        <span className="muted code-diff-hint">
+                          {isDirty
+                            ? "Buffer vs last saved"
+                            : "No local changes"}
+                        </span>
+                      )}
                     </div>
                     <div className="btn-row">
                       <label className="toggle">
@@ -647,13 +655,22 @@ export default function Inspector({
                           type="checkbox"
                           checked={readOnly}
                           onChange={(e) => setReadOnly(e.target.checked)}
+                          disabled={showDiff}
                         />
                         <span>Read only</span>
+                      </label>
+                      <label className="toggle" title="Compare buffer to last saved version">
+                        <input
+                          type="checkbox"
+                          checked={showDiff}
+                          onChange={(e) => setShowDiff(e.target.checked)}
+                        />
+                        <span>Differences{isDirty ? " •" : ""}</span>
                       </label>
                       <button
                         type="button"
                         className="btn btn-secondary"
-                        disabled={!isDirty || readOnly}
+                        disabled={!isDirty || (readOnly && !showDiff)}
                         onClick={handleRestoreAll}
                         title="Restore buffer to last saved version"
                       >
@@ -662,7 +679,7 @@ export default function Inspector({
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={readOnly || !isDirty}
+                        disabled={readOnly || showDiff || !isDirty}
                         onClick={handleSaveFile}
                       >
                         Save file
@@ -670,7 +687,7 @@ export default function Inspector({
                       {fileStatus && <span className="status-msg">{fileStatus}</span>}
                     </div>
                   </div>
-                  {selection && (
+                  {!showDiff && selection && (
                     <div className="selection-bar">
                       <span>
                         Selection L{selection.startLine}–{selection.endLine}
@@ -694,87 +711,50 @@ export default function Inspector({
                     </div>
                   )}
                   <div className="monaco-wrap">
-                    <Editor
-                      height="100%"
-                      language={languageFromPath(filePath)}
-                      theme={theme}
-                      value={fileContent}
-                      onChange={(v) => {
-                        if (readOnly) return;
-                        setFileContent(v ?? "");
-                        setFileStatus("");
-                      }}
-                      onMount={attachEditor}
-                      options={{
-                        readOnly,
-                        fontSize: 13,
-                        fontFamily: "IBM Plex Mono, ui-monospace, monospace",
-                        minimap: { enabled: true, scale: 0.75 },
-                        scrollBeyondLastLine: false,
-                        wordWrap: "on",
-                        automaticLayout: true,
-                        padding: { top: 8 },
-                        renderLineHighlight: "line",
-                        smoothScrolling: true,
-                        contextmenu: true,
-                      }}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-
-          {tab === "diff" && kind === "file" && (
-            <div className="ide-pane ide-code-pane">
-              {fileLoading && <p className="muted">Loading…</p>}
-              {fileError && <p className="error-msg">{fileError}</p>}
-              {!fileLoading && !fileError && (
-                <>
-                  <div className="code-toolbar">
-                    <div className="code-toolbar-left">
-                      <span className="muted">
-                        {isDirty
-                          ? "Unsaved buffer vs last saved (disk after Save)."
-                          : "No local changes — buffer matches last saved."}
-                      </span>
-                    </div>
-                    <div className="btn-row">
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        disabled={!isDirty}
-                        onClick={handleRestoreAll}
-                      >
-                        Restore all
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={!isDirty || readOnly}
-                        onClick={handleSaveFile}
-                      >
-                        Save file
-                      </button>
-                    </div>
-                  </div>
-                  <div className="monaco-wrap">
-                    <DiffEditor
-                      height="100%"
-                      language={languageFromPath(filePath)}
-                      theme={theme}
-                      original={baselineContent}
-                      modified={fileContent}
-                      options={{
-                        readOnly: true,
-                        renderSideBySide: true,
-                        fontSize: 13,
-                        fontFamily: "IBM Plex Mono, ui-monospace, monospace",
-                        automaticLayout: true,
-                        minimap: { enabled: false },
-                        scrollBeyondLastLine: false,
-                      }}
-                    />
+                    {showDiff ? (
+                      <DiffEditor
+                        height="100%"
+                        language={languageFromPath(filePath)}
+                        theme={theme}
+                        original={baselineContent}
+                        modified={fileContent}
+                        options={{
+                          readOnly: true,
+                          renderSideBySide: true,
+                          fontSize: 13,
+                          fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+                          automaticLayout: true,
+                          minimap: { enabled: false },
+                          scrollBeyondLastLine: false,
+                        }}
+                      />
+                    ) : (
+                      <Editor
+                        height="100%"
+                        language={languageFromPath(filePath)}
+                        theme={theme}
+                        value={fileContent}
+                        onChange={(v) => {
+                          if (readOnly) return;
+                          setFileContent(v ?? "");
+                          setFileStatus("");
+                        }}
+                        onMount={attachEditor}
+                        options={{
+                          readOnly,
+                          fontSize: 13,
+                          fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+                          minimap: { enabled: true, scale: 0.75 },
+                          scrollBeyondLastLine: false,
+                          wordWrap: "on",
+                          automaticLayout: true,
+                          padding: { top: 8 },
+                          renderLineHighlight: "line",
+                          smoothScrolling: true,
+                          contextmenu: true,
+                        }}
+                      />
+                    )}
                   </div>
                 </>
               )}
@@ -787,6 +767,10 @@ export default function Inspector({
                 path={filePath}
                 active={tab}
                 onOpenPath={(p) => onSelectPath?.(p)}
+                rootPath={rootPath}
+                graphMode={graphMode}
+                onShowOnGraph={onShowOnGraph}
+                onExitGraphView={onExitGraphView}
               />
             </div>
           )}

@@ -267,3 +267,143 @@ export function parentPath(path) {
   const i = path.lastIndexOf("/");
   return i === -1 ? "" : path.slice(0, i);
 }
+
+/**
+ * Radial / column layout for Impact & Relations structural views.
+ * Center file is focus; neighbors fan by role.
+ */
+export function layoutStructuralGraph(structural, { spacingX = 1, spacingY = 1 } = {}) {
+  const nodesIn = structural?.nodes || [];
+  const edgeDefs = structural?.edges || [];
+  if (!nodesIn.length) {
+    return {
+      nodes: [],
+      edges: [],
+      minX: 0,
+      minY: 0,
+      maxX: NODE_W,
+      maxY: NODE_H,
+      width: NODE_W + 96,
+      height: NODE_H + 96,
+      structural: true,
+    };
+  }
+
+  const gapX = (NODE_W + 56) * spacingX;
+  const gapY = (NODE_H + 22) * spacingY;
+  const center = nodesIn.find((n) => n.role === "center" || n.role === "focus") || nodesIn[0];
+  const others = nodesIn.filter((n) => n.id !== center.id);
+
+  const byRole = {
+    impact: [],
+    caller: [],
+    callee: [],
+    test: [],
+    other: [],
+  };
+  for (const n of others) {
+    const key = byRole[n.role] ? n.role : "other";
+    byRole[key].push(n);
+  }
+
+  const positioned = new Map();
+  const cx = 0;
+  const cy = 0;
+  positioned.set(center.id, {
+    ...center,
+    role: "focus",
+    structRole: "center",
+    kind: center.kind === "symbol" ? "file" : center.kind || "file",
+    x: cx - NODE_W / 2,
+    y: cy - NODE_H / 2,
+    path: center.path ?? "",
+  });
+
+  function placeColumn(list, baseX, startY) {
+    const h = Math.max(0, list.length - 1) * gapY;
+    let y = startY - h / 2;
+    for (const n of list) {
+      positioned.set(n.id, {
+        ...n,
+        structRole: n.role,
+        kind: n.kind === "symbol" ? "file" : n.kind || "file",
+        x: baseX - NODE_W / 2,
+        y,
+        path: n.path ?? "",
+      });
+      y += gapY;
+    }
+  }
+
+  function placeRing(list, radius) {
+    const n = list.length;
+    if (!n) return;
+    const start = -Math.PI / 2;
+    for (let i = 0; i < n; i++) {
+      const a = start + (i / n) * Math.PI * 2;
+      const x = cx + Math.cos(a) * radius - NODE_W / 2;
+      const y = cy + Math.sin(a) * radius - NODE_H / 2;
+      positioned.set(list[i].id, {
+        ...list[i],
+        structRole: list[i].role || "impact",
+        kind: list[i].kind === "symbol" ? "file" : list[i].kind || "file",
+        x,
+        y,
+        path: list[i].path ?? "",
+      });
+    }
+  }
+
+  const mode = structural.mode || "impact";
+  if (mode === "relations") {
+    placeColumn(byRole.caller, cx - gapX * 2.1, cy);
+    placeColumn(byRole.callee, cx + gapX * 2.1, cy);
+    placeColumn(byRole.test, cx, cy + Math.max(gapY * 2.2, (Math.max(byRole.caller.length, byRole.callee.length) * gapY) / 2 + gapY * 1.4));
+    placeColumn(byRole.other, cx, cy - gapY * 2.4);
+  } else {
+    const ring = [...byRole.impact, ...byRole.other, ...byRole.caller, ...byRole.callee, ...byRole.test];
+    const radius = Math.max(gapX * 1.65, 220 + Math.min(ring.length, 24) * 6);
+    placeRing(ring, radius);
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of positioned.values()) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + NODE_W);
+    maxY = Math.max(maxY, n.y + NODE_H);
+  }
+
+  const laidEdges = edgeDefs
+    .map((e) => {
+      const a = positioned.get(e.from);
+      const b = positioned.get(e.to);
+      if (!a || !b) return null;
+      return {
+        ...e,
+        x1: a.x + NODE_W / 2,
+        y1: a.y + NODE_H / 2,
+        x2: b.x + NODE_W / 2,
+        y2: b.y + NODE_H / 2,
+        structural: true,
+      };
+    })
+    .filter(Boolean);
+
+  const pad = 64;
+  return {
+    nodes: [...positioned.values()],
+    edges: laidEdges,
+    minX: minX - pad,
+    minY: minY - pad,
+    maxX: maxX + pad,
+    maxY: maxY + pad,
+    width: maxX - minX + pad * 2,
+    height: maxY - minY + pad * 2,
+    structural: true,
+    mode,
+  };
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchCrgImpact, fetchCrgQuery, fetchCrgStatus } from "../api";
+import { shortName, toRelPath } from "../structuralGraph";
 
 function resultLabel(item) {
   if (!item) return "";
@@ -20,7 +21,20 @@ function resultPath(item) {
   return item.relative_path || item.file || item.path || null;
 }
 
-export default function CrgInsightPanels({ path, active, onOpenPath }) {
+function displayPath(raw, rootPath) {
+  const rel = toRelPath(typeof raw === "string" ? raw : resultPath(raw) || resultLabel(raw), rootPath);
+  return rel || (typeof raw === "string" ? raw : resultLabel(raw));
+}
+
+export default function CrgInsightPanels({
+  path,
+  active,
+  onOpenPath,
+  rootPath = "",
+  graphMode = "files",
+  onShowOnGraph,
+  onExitGraphView,
+}) {
   const [status, setStatus] = useState(null);
   const [impact, setImpact] = useState(null);
   const [callers, setCallers] = useState(null);
@@ -83,11 +97,53 @@ export default function CrgInsightPanels({ path, active, onOpenPath }) {
     );
   }
 
+  const viewingThis = graphMode === active;
+  const canShow =
+    active === "impact"
+      ? Boolean(impact?.impacted_files?.length || impact?.impacted_nodes?.length || impact?.summary)
+      : Boolean(callers?.results?.length || callees?.results?.length || tests?.results?.length);
+
+  function toggleGraphView() {
+    if (viewingThis) {
+      onExitGraphView?.();
+      return;
+    }
+    onShowOnGraph?.(active, { impact, callers, callees, tests });
+  }
+
+  const graphToggle = (
+    <div className="crg-graph-toggle">
+      <button
+        type="button"
+        className={`btn ${viewingThis ? "btn-primary" : "btn-secondary"}`}
+        disabled={!canShow && !viewingThis}
+        onClick={toggleGraphView}
+        title={
+          viewingThis
+            ? "Return to the filesystem directory graph"
+            : "Animate the file graph out and show this structure on the canvas"
+        }
+      >
+        {viewingThis ? "Back to file graph" : "Show on graph"}
+      </button>
+      {viewingThis ? (
+        <p className="field-hint">Graph canvas is in {active} view — switch back anytime.</p>
+      ) : (
+        <p className="field-hint">
+          {active === "impact"
+            ? "Impact = blast radius if this file changes (files/symbols within a few hops)."
+            : "Relations = who calls this, what it calls, and linked tests."}
+        </p>
+      )}
+    </div>
+  );
+
   if (active === "impact") {
     const files = impact?.impacted_files || [];
     const nodes = impact?.impacted_nodes || [];
     return (
       <div className="crg-panel">
+        {graphToggle}
         <p className="muted">{impact?.summary || "No impact summary."}</p>
         {impact?.context_savings ? (
           <p className="field-hint">
@@ -101,11 +157,18 @@ export default function CrgInsightPanels({ path, active, onOpenPath }) {
         ) : (
           <ul className="crg-list">
             {files.slice(0, 60).map((f, i) => {
-              const p = typeof f === "string" ? f : f.path || resultLabel(f);
+              const raw = typeof f === "string" ? f : f.path || resultLabel(f);
+              const rel = toRelPath(raw, rootPath);
+              const label = rel || raw;
               return (
-                <li key={`${p}-${i}`}>
-                  <button type="button" className="linkish" onClick={() => onOpenPath?.(p)}>
-                    {p}
+                <li key={`${label}-${i}`}>
+                  <button
+                    type="button"
+                    className="linkish"
+                    title={label}
+                    onClick={() => onOpenPath?.(rel || raw)}
+                  >
+                    {label}
                   </button>
                 </li>
               );
@@ -118,7 +181,7 @@ export default function CrgInsightPanels({ path, active, onOpenPath }) {
         ) : (
           <ul className="crg-list">
             {nodes.slice(0, 40).map((n, i) => (
-              <li key={i}>{resultLabel(n)}</li>
+              <li key={i}>{shortName(resultLabel(n)) || resultLabel(n)}</li>
             ))}
           </ul>
         )}
@@ -126,7 +189,6 @@ export default function CrgInsightPanels({ path, active, onOpenPath }) {
     );
   }
 
-  // relations
   const sections = [
     { title: "Callers", data: callers },
     { title: "Callees", data: callees },
@@ -134,6 +196,7 @@ export default function CrgInsightPanels({ path, active, onOpenPath }) {
   ];
   return (
     <div className="crg-panel">
+      {graphToggle}
       {sections.map(({ title, data }) => (
         <div key={title}>
           <p className="section-label">{title}</p>
@@ -144,11 +207,18 @@ export default function CrgInsightPanels({ path, active, onOpenPath }) {
               {data.results.slice(0, 50).map((item, i) => {
                 const label = resultLabel(item);
                 const p = resultPath(item);
+                const rel = p ? toRelPath(p, rootPath) : null;
+                const shown = rel || displayPath(item, rootPath) || label;
                 return (
                   <li key={`${title}-${i}`}>
-                    {p ? (
-                      <button type="button" className="linkish" onClick={() => onOpenPath?.(p)}>
-                        {label}
+                    {rel || p ? (
+                      <button
+                        type="button"
+                        className="linkish"
+                        title={shown}
+                        onClick={() => onOpenPath?.(rel || p)}
+                      >
+                        {shown}
                       </button>
                     ) : (
                       label

@@ -11,6 +11,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,16 @@ _QUERY_PATTERNS = frozenset(
     }
 )
 
+_job_lock = threading.Lock()
+_job: dict[str, Any] = {
+    "running": False,
+    "op": None,
+    "started_at": None,
+    "finished_at": None,
+    "ok": None,
+    "error": None,
+    "message": None,
+}
 
 def _venv_bin() -> Path:
     if os.name == "nt":
@@ -134,6 +146,8 @@ def status(repo: Path) -> dict[str, Any]:
             "exit_code": code,
         }
     nodes = int(data.get("nodes") or 0)
+    with _job_lock:
+        job = dict(_job)
     return {
         "ready": nodes > 0,
         "installed": True,
@@ -147,6 +161,7 @@ def status(repo: Path) -> dict[str, Any]:
         "built_at_commit": data.get("built_at_commit"),
         "exit_code": code,
         "stderr": (err or "").strip()[:400] if code != 0 else "",
+        "job": job,
     }
 
 
@@ -167,18 +182,110 @@ def build(repo: Path, *, skip_flows: bool = True) -> dict[str, Any]:
 
 
 def update(repo: Path, *, skip_flows: bool = True) -> dict[str, Any]:
+    before = status(repo)
     args = ["update", "-q"]
     if skip_flows:
         args.append("--skip-flows")
     code, out, err = _run(args, timeout=BUILD_TIMEOUT_SEC, repo=repo)
     st = status(repo)
+    same = (
+        before.get("nodes") == st.get("nodes")
+        and before.get("edges") == st.get("edges")
+        and before.get("files") == st.get("files")
+    )
+    st["up_to_date"] = bool(code == 0 and same)
     st["update"] = {
         "ok": code == 0,
         "exit_code": code,
         "stdout": (out or "").strip()[:500],
         "stderr": (err or "").strip()[:800],
+        "up_to_date": st["up_to_date"],
     }
     return st
+
+
+def job_snapshot() -> dict[str, Any]:
+    with _job_lock:
+        return dict(_job)
+
+
+def start_job(repo: Path, op: str, *, skip_flows: bool = True) -> dict[str, Any]:
+    """Start build/update in a background thread; returns immediately."""
+    if op not in ("build", "update"):
+        return {"ok": False, "error": f"unsupported op: {op}"}
+    if not crg_available():
+        return {
+            "ok": False,
+            "error": "code-review-graph CLI not installed",
+            "hint": "python -m venv .venv && .venv/Scripts/pip install -r requirements-crg.txt",
+        }
+
+    with _job_lock:
+        if _job["running"]:
+            return {
+                "ok": True,
+                "started": False,
+                "message": f"Already running {_job.get('op')}",
+                "job": dict(_job),
+            }
+        _job.update(
+            {
+                "running": True,
+                "op": op,
+                "started_at": time.time(),
+                "finished_at": None,
+                "ok": None,
+                "error": None,
+                "message": f"{op} started — large repos can take many minutes",
+            }
+        )
+
+    def worker() -> None:
+        try:
+            if op == "build":
+                result = build(repo, skip_flows=skip_flows)
+                detail = result.get("build") or {}
+            else:
+                result = update(repo, skip_flows=skip_flows)
+                detail = result.get("update") or {}
+            ok = bool(detail.get("ok"))
+            if ok and result.get("up_to_date"):
+                msg = (
+                    f"Already up to date · {result.get('nodes', 0)} nodes · "
+                    f"{result.get('edges', 0)} edges · {result.get('files', 0)} files"
+                )
+            elif ok:
+                msg = (
+                    f"{op} done · {result.get('nodes', 0)} nodes · "
+                    f"{result.get('edges', 0)} edges · {result.get('files', 0)} files"
+                )
+            else:
+                msg = detail.get("stderr") or result.get("error") or f"{op} finished with errors"
+            with _job_lock:
+                _job.update(
+                    {
+                        "running": False,
+                        "finished_at": time.time(),
+                        "ok": ok,
+                        "error": None if ok else msg,
+                        "message": msg,
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001
+            with _job_lock:
+                _job.update(
+                    {
+                        "running": False,
+                        "finished_at": time.time(),
+                        "ok": False,
+                        "error": str(exc),
+                        "message": str(exc),
+                    }
+                )
+
+    threading.Thread(target=worker, name=f"crg-{op}", daemon=True).start()
+    with _job_lock:
+        return {"ok": True, "started": True, "job": dict(_job)}
 
 
 def query(repo: Path, pattern: str, target: str) -> dict[str, Any]:

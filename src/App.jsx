@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { fetchData, fetchNotes, fetchChats, fetchCrgRelations } from "./api";
+import { fetchData, fetchNotes, fetchChats, fetchCrgRelations, fetchCrgImpact, fetchCrgQuery } from "./api";
 import GraphView from "./graph/GraphView";
 import {
   buildFlatIndex,
@@ -15,10 +15,12 @@ import SettingsModal from "./components/SettingsModal";
 import { loadBookmarks, saveBookmarks } from "./bookmarks";
 import { emptyChats } from "./chats";
 import { loadUiSettings } from "./uiSettings";
+import { buildStructuralGraph, toRelPath } from "./structuralGraph";
 
 export default function App() {
   const [tree, setTree] = useState(null);
   const [rootName, setRootName] = useState("repo");
+  const [rootPath, setRootPath] = useState("");
   const [stats, setStats] = useState(null);
   const [generatedAt, setGeneratedAt] = useState("");
   const [notes, setNotes] = useState({});
@@ -30,9 +32,10 @@ export default function App() {
   const [pageByPath, setPageByPath] = useState({});
   const [focusPath, setFocusPath] = useState("");
   const [overrides, setOverrides] = useState({});
-  const [spacingX, setSpacingX] = useState(1);
-  const [spacingY, setSpacingY] = useState(1);
+  const [spacingX, setSpacingX] = useState(1.2);
+  const [spacingY, setSpacingY] = useState(1.1);
   const [autoFit, setAutoFit] = useState(true);
+  const [fitToWindow, setFitToWindow] = useState(false);
   const [selectedPath, setSelectedPath] = useState("");
   const [selectedSegments, setSelectedSegments] = useState([]);
   const [selectedKind, setSelectedKind] = useState("dir");
@@ -45,6 +48,10 @@ export default function App() {
   const [activePaneId, setActivePaneId] = useState(null);
   const [uiSettings, setUiSettings] = useState(() => loadUiSettings());
   const [relationEdges, setRelationEdges] = useState([]);
+  const [graphMode, setGraphMode] = useState("files"); // files | impact | relations
+  const [structuralGraph, setStructuralGraph] = useState(null);
+  const [structuralLoading, setStructuralLoading] = useState(false);
+  const [structuralError, setStructuralError] = useState("");
 
   function newPaneId(prefix) {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -81,6 +88,7 @@ export default function App() {
       .then(([data, n, c]) => {
         setTree(data.tree);
         setRootName(data.root_name || data.tree?.name || "repo");
+        setRootPath(data.root_path || "");
         setStats(data.stats);
         setGeneratedAt(data.generated_at || "");
         setNotes(n);
@@ -177,13 +185,135 @@ export default function App() {
     setInspectorCollapsed(false);
   }, []);
 
-  const openPathInInspector = useCallback((path) => {
-    const segs = segmentsFromPath(path);
-    setSelectedPath(path);
-    setSelectedSegments(segs);
-    setSelectedKind("file");
-    setInspectorCollapsed(false);
+  const openPathInInspector = useCallback(
+    (path) => {
+      const rel = toRelPath(path, rootPath) || path || "";
+      const segs = segmentsFromPath(rel);
+      setSelectedPath(rel);
+      setSelectedSegments(segs);
+      setSelectedKind("file");
+      setInspectorCollapsed(false);
+    },
+    [rootPath]
+  );
+
+  const showStructuralOnGraph = useCallback(
+    (mode, payload) => {
+      const centerPath = selectedKind === "file" ? selectedPath : "";
+      if (!centerPath || (mode !== "impact" && mode !== "relations")) return;
+
+      // Optimistic paint from inspector data when available
+      if (payload) {
+        const graph = buildStructuralGraph(
+          mode,
+          {
+            impacted_files: payload?.impact?.impacted_files,
+            impacted_nodes: payload?.impact?.impacted_nodes,
+            summary: payload?.impact?.summary,
+            callers: payload?.callers,
+            callees: payload?.callees,
+            tests: payload?.tests,
+          },
+          centerPath,
+          rootPath
+        );
+        setStructuralGraph(graph);
+        setStructuralLoading(false);
+        setStructuralError("");
+      } else {
+        // Placeholder center-only graph so we don't flash the filesystem tree
+        setStructuralGraph(buildStructuralGraph(mode, {}, centerPath, rootPath));
+        setStructuralLoading(true);
+        setStructuralError("");
+      }
+      setGraphMode(mode);
+      setStageMode("graph");
+      setAutoFit(true);
+    },
+    [selectedPath, selectedKind, rootPath]
+  );
+
+  const exitStructuralGraph = useCallback(() => {
+    setGraphMode("files");
+    setStructuralGraph(null);
+    setStructuralLoading(false);
+    setStructuralError("");
+    setAutoFit(true);
   }, []);
+
+  // Keep Impact/Relations canvas synced when the inspector selection changes
+  useEffect(() => {
+    if (graphMode !== "impact" && graphMode !== "relations") return undefined;
+
+    if (selectedKind !== "file" || !selectedPath) {
+      setGraphMode("files");
+      setStructuralGraph(null);
+      setStructuralLoading(false);
+      setStructuralError("");
+      return undefined;
+    }
+
+    const center = toRelPath(selectedPath, rootPath) || selectedPath;
+    // Skip only when we already show this file and aren't mid-load (placeholder has matching center)
+    if (
+      !structuralLoading &&
+      structuralGraph?.mode === graphMode &&
+      structuralGraph?.center === center
+    ) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    setStructuralLoading(true);
+    setStructuralError("");
+
+    (async () => {
+      try {
+        let graph;
+        if (graphMode === "impact") {
+          const impact = await fetchCrgImpact(selectedPath, { depth: 2 });
+          if (cancelled) return;
+          graph = buildStructuralGraph(
+            "impact",
+            {
+              impacted_files: impact?.impacted_files,
+              impacted_nodes: impact?.impacted_nodes,
+              summary: impact?.summary,
+            },
+            selectedPath,
+            rootPath
+          );
+        } else {
+          const [callers, callees, tests] = await Promise.all([
+            fetchCrgQuery("callers_of", selectedPath),
+            fetchCrgQuery("callees_of", selectedPath),
+            fetchCrgQuery("tests_for", selectedPath),
+          ]);
+          if (cancelled) return;
+          graph = buildStructuralGraph(
+            "relations",
+            { callers, callees, tests },
+            selectedPath,
+            rootPath
+          );
+        }
+        if (cancelled) return;
+        setStructuralGraph(graph);
+        setStructuralLoading(false);
+        setAutoFit(true);
+      } catch (err) {
+        if (cancelled) return;
+        setStructuralError(err.message || String(err));
+        setStructuralLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // structuralGraph intentionally omitted — we only react to selection/mode changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graphMode, selectedPath, selectedKind, rootPath]);
 
   const activatePane = useCallback(
     (id) => {
@@ -280,6 +410,12 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const onFocusRoot = useCallback(() => {
+    onFocus("");
+    setExpanded(new Set([""]));
+    setPageByPath({});
+  }, [onFocus]);
 
   const onToggleExpand = useCallback((path, forceOpen = false) => {
     setExpanded((prev) => {
@@ -532,96 +668,6 @@ export default function App() {
             </div>
 
             <div className="stage-toolbar-tools">
-              {(stageMode === "graph" || openPanes.some((p) => p.kind === "graph")) && (
-                <>
-                  <div className="tool-cluster" role="group" aria-label="Navigate">
-                    <span className="tool-cluster-label">Nav</span>
-                    <button
-                      type="button"
-                      className="text-btn"
-                      disabled={!focusPath}
-                      onClick={() => onFocus(parentPath(focusPath) ?? "")}
-                      title="Focus parent directory"
-                    >
-                      Up
-                    </button>
-                    <button
-                      type="button"
-                      className="text-btn"
-                      onClick={() => {
-                        onFocus("");
-                        setExpanded(new Set([""]));
-                        setPageByPath({});
-                      }}
-                      title="Focus repository root"
-                    >
-                      Root
-                    </button>
-                  </div>
-
-                  <div className="tool-cluster tool-cluster-sliders" role="group" aria-label="Spacing">
-                    <span className="tool-cluster-label">Layout</span>
-                    <label className="spacing-control" title="Horizontal spacing">
-                      <span>Stretch</span>
-                      <input
-                        type="range"
-                        min="0.5"
-                        max="3"
-                        step="0.05"
-                        value={spacingX}
-                        onChange={(e) => setSpacingX(Number(e.target.value))}
-                      />
-                    </label>
-                    <label className="spacing-control" title="Vertical spacing">
-                      <span>Depth</span>
-                      <input
-                        type="range"
-                        min="0.5"
-                        max="2.8"
-                        step="0.05"
-                        value={spacingY}
-                        onChange={(e) => setSpacingY(Number(e.target.value))}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="tool-cluster" role="group" aria-label="Camera">
-                    <span className="tool-cluster-label">View</span>
-                    <button
-                      type="button"
-                      className={`text-btn${autoFit ? " accent" : ""}`}
-                      onClick={() => setAutoFit((v) => !v)}
-                      title={
-                        autoFit
-                          ? "Auto-fit ON — expands, focus, and layout stay framed in the graph window (pan/zoom turns it off)"
-                          : "Auto-fit OFF — turn on to frame the visible graph in the window"
-                      }
-                      aria-pressed={autoFit}
-                    >
-                      Auto-fit
-                    </button>
-                    <button
-                      type="button"
-                      className="text-btn"
-                      onClick={() => setOverrides({})}
-                      title="Clear dragged node positions"
-                    >
-                      Reset
-                    </button>
-                    {stageMode === "graph" && (
-                      <button
-                        type="button"
-                        className="text-btn"
-                        onClick={dockGraphToWorkspace}
-                        title="Put this graph into a workspace pane"
-                      >
-                        Dock
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
-
               {stageMode === "workspace" && (
                 <div className="tool-cluster" role="group" aria-label="Workspace">
                   <span className="tool-cluster-label">Panes</span>
@@ -678,6 +724,14 @@ export default function App() {
             onOpenFile={openFilePane}
             autoFit={autoFit}
             onAutoFitChange={setAutoFit}
+            fitToWindow={fitToWindow}
+            onFitToWindowChange={setFitToWindow}
+            onSpacingXChange={setSpacingX}
+            onSpacingYChange={setSpacingY}
+            onResetOverrides={() => setOverrides({})}
+            onDock={dockGraphToWorkspace}
+            showDock={stageMode === "graph"}
+            onFocusRoot={onFocusRoot}
             onHidePaths={onHidePaths}
             onUnhide={onUnhide}
             onUnhideAll={() => setHidden(new Set())}
@@ -685,6 +739,13 @@ export default function App() {
             searchItems={flatIndex}
             onRevealHit={revealHit}
             relationEdges={relationEdges}
+            structuralGraph={structuralGraph}
+            structuralLoading={structuralLoading}
+            structuralError={structuralError}
+            structuralPendingPath={
+              graphMode !== "files" && selectedKind === "file" ? selectedPath : ""
+            }
+            onExitStructuralView={exitStructuralGraph}
           />
           ) : (
             <FileWorkspace
@@ -716,6 +777,14 @@ export default function App() {
                   onOpenFile={openFilePane}
                   autoFit={autoFit}
                   onAutoFitChange={setAutoFit}
+                  fitToWindow={fitToWindow}
+                  onFitToWindowChange={setFitToWindow}
+                  onSpacingXChange={setSpacingX}
+                  onSpacingYChange={setSpacingY}
+                  onResetOverrides={() => setOverrides({})}
+                  onDock={dockGraphToWorkspace}
+                  showDock={false}
+                  onFocusRoot={onFocusRoot}
                   onHidePaths={onHidePaths}
                   onUnhide={onUnhide}
                   onUnhideAll={() => setHidden(new Set())}
@@ -723,6 +792,13 @@ export default function App() {
                   searchItems={flatIndex}
                   onRevealHit={revealHit}
                   relationEdges={relationEdges}
+                  structuralGraph={structuralGraph}
+                  structuralLoading={structuralLoading}
+                  structuralError={structuralError}
+                  structuralPendingPath={
+                    graphMode !== "files" && selectedKind === "file" ? selectedPath : ""
+                  }
+                  onExitStructuralView={exitStructuralGraph}
                 />
               )}
             />
@@ -777,6 +853,10 @@ export default function App() {
           onOpenSettings={() => setSettingsOpen(true)}
           enableFileOutline={Boolean(uiSettings.enableFileOutline && uiSettings.fileOutlineAvailable)}
           onSelectPath={openPathInInspector}
+          rootPath={rootPath}
+          graphMode={graphMode}
+          onShowOnGraph={showStructuralOnGraph}
+          onExitGraphView={exitStructuralGraph}
         />
       </div>
 

@@ -16,9 +16,40 @@ export default function SettingsModal({ open, onClose, onSaved }) {
     setUi(loadUiSettings());
     setCrgMsg("");
     fetchCrgStatus()
-      .then(setCrg)
+      .then((st) => {
+        setCrg(st);
+        if (st?.job?.running) {
+          setCrgBusy(true);
+          setCrgMsg(st.job.message || `${st.job.op} in progress…`);
+        }
+      })
       .catch((err) => setCrg({ ready: false, error: err.message }));
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !crgBusy) return undefined;
+    const id = setInterval(() => {
+      fetchCrgStatus()
+        .then((st) => {
+          setCrg(st);
+          if (st?.job?.running) {
+            setCrgMsg(
+              `${st.job.message || "Working…"} · ${st.nodes ?? 0} nodes · ${st.files ?? 0} files so far`
+            );
+          } else {
+            setCrgBusy(false);
+            setCrgMsg(
+              st?.job?.message ||
+                (st?.ready
+                  ? `Ready · ${st.nodes} nodes · ${st.edges} edges · ${st.files} files`
+                  : "Job finished")
+            );
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => clearInterval(id);
+  }, [open, crgBusy]);
 
   if (!open) return null;
 
@@ -49,36 +80,81 @@ export default function SettingsModal({ open, onClose, onSaved }) {
 
   async function runBuild() {
     setCrgBusy(true);
-    setCrgMsg("Building graph (large repos can take several minutes)…");
+    setCrgMsg("Starting full build (Servo-scale repos can take a long time)…");
     try {
       const result = await buildCrg({ skipFlows: true });
-      setCrg(result);
+      // Async job API: { ok, started, job }. Legacy sync: { ready, build }.
+      const startedOk = result.ok === true || result.started === true || result.build?.ok === true;
+      if (!startedOk && result.ok === false) {
+        setCrgBusy(false);
+        setCrgMsg(result.error || "Failed to start build");
+        return;
+      }
+      if (result.job?.running || result.started) {
+        setCrgMsg(result.job?.message || "Build started…");
+        const st = await fetchCrgStatus();
+        setCrg(st);
+        if (!st?.job?.running) setCrgBusy(false);
+        return;
+      }
+      // Sync / already finished
+      setCrg(result.nodes != null ? result : await fetchCrgStatus());
       setCrgMsg(
-        result.ready
-          ? `Ready · ${result.nodes} nodes · ${result.edges} edges · ${result.files} files`
-          : result.error || result.build?.stderr || "Build finished but graph is empty"
+        result.build?.ok === false
+          ? result.build?.stderr || result.error || "Build finished with errors"
+          : `Ready · ${result.nodes ?? "?"} nodes · ${result.edges ?? "?"} edges · ${result.files ?? "?"} files`
       );
+      setCrgBusy(false);
     } catch (err) {
       setCrgMsg(err.message);
-    } finally {
       setCrgBusy(false);
     }
   }
 
   async function runUpdate() {
     setCrgBusy(true);
-    setCrgMsg("Updating graph…");
+    setCrgMsg("Starting incremental update…");
+    const before = crg;
     try {
       const result = await updateCrg({ skipFlows: true });
-      setCrg(result);
-      setCrgMsg(
-        result.ready
-          ? `Updated · ${result.nodes} nodes · ${result.edges} edges`
-          : result.error || "Update finished but graph is empty"
-      );
+      // Async job API: { ok, started, job }. Legacy sync: { ready, update } (no top-level ok).
+      const startedOk =
+        result.ok === true ||
+        result.started === true ||
+        result.update?.ok === true ||
+        (result.ready === true && result.update && result.update.ok !== false);
+      if (!startedOk) {
+        setCrgBusy(false);
+        setCrgMsg(result.error || result.update?.stderr || "Failed to start update");
+        return;
+      }
+      if (result.job?.running || result.started) {
+        setCrgMsg(result.job?.message || (result.started === false ? result.message : "Update started…"));
+        const st = await fetchCrgStatus();
+        setCrg(st);
+        if (!st?.job?.running) setCrgBusy(false);
+        return;
+      }
+      // Sync path finished immediately
+      const st = result.nodes != null ? result : await fetchCrgStatus();
+      setCrg(st);
+      const sameCounts =
+        before &&
+        before.nodes === st.nodes &&
+        before.edges === st.edges &&
+        before.files === st.files;
+      if (result.update?.ok === false) {
+        setCrgMsg(result.update?.stderr || result.error || "Update finished with errors");
+      } else if (sameCounts || result.up_to_date) {
+        setCrgMsg(
+          `Already up to date · ${st.nodes} nodes · ${st.edges} edges · ${st.files} files`
+        );
+      } else {
+        setCrgMsg(`Updated · ${st.nodes} nodes · ${st.edges} edges · ${st.files} files`);
+      }
+      setCrgBusy(false);
     } catch (err) {
       setCrgMsg(err.message);
-    } finally {
       setCrgBusy(false);
     }
   }
@@ -158,11 +234,13 @@ export default function SettingsModal({ open, onClose, onSaved }) {
               <p className="muted" style={{ margin: 0 }}>
                 {crg == null
                   ? "Loading CRG status…"
-                  : crg.ready
-                    ? `Ready · ${crg.nodes} nodes · ${crg.edges} edges · ${crg.files} files`
-                    : crg.installed === false
-                      ? "CRG CLI not installed (see README for .venv setup)"
-                      : `Not ready${crg.error ? ` — ${crg.error}` : " — run Build"}`}
+                  : crg.job?.running
+                    ? `Building/updating… · ${crg.nodes ?? 0} nodes · ${crg.files ?? 0} files indexed so far`
+                    : crg.ready
+                      ? `Ready · ${crg.nodes} nodes · ${crg.edges} edges · ${crg.files} files`
+                      : crg.installed === false
+                        ? "CRG CLI not installed (see README for .venv setup)"
+                        : `Not ready${crg.error ? ` — ${crg.error}` : " — run Build"}`}
               </p>
               {crg?.repo ? (
                 <p className="field-hint" style={{ marginBottom: 0 }}>

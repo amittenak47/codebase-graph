@@ -228,7 +228,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/crg/status":
             try:
-                return json_response(self, 200, crg_bridge.status(ROOT))
+                payload = crg_bridge.status(ROOT)
+                # Ensure job is always present for Settings polling
+                if "job" not in payload:
+                    payload["job"] = crg_bridge.job_snapshot()
+                payload["bridge"] = "async-job-v1"
+                return json_response(self, 200, payload)
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ready": False, "error": str(exc)})
 
@@ -300,23 +305,21 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/crg/build":
             skip_flows = payload.get("skipFlows", True)
             try:
-                result = crg_bridge.build(ROOT, skip_flows=bool(skip_flows))
+                result = crg_bridge.start_job(ROOT, "build", skip_flows=bool(skip_flows))
             except FileNotFoundError as exc:
-                return json_response(self, 503, {"ready": False, "error": str(exc)})
-            except subprocess.TimeoutExpired:
-                return json_response(self, 504, {"ready": False, "error": "CRG build timed out"})
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
-                return json_response(self, 500, {"ready": False, "error": str(exc)})
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200, result)
 
         if parsed.path == "/api/crg/update":
             skip_flows = payload.get("skipFlows", True)
             try:
-                result = crg_bridge.update(ROOT, skip_flows=bool(skip_flows))
+                result = crg_bridge.start_job(ROOT, "update", skip_flows=bool(skip_flows))
             except FileNotFoundError as exc:
-                return json_response(self, 503, {"ready": False, "error": str(exc)})
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
-                return json_response(self, 500, {"ready": False, "error": str(exc)})
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200, result)
 
         json_response(self, 404, {"error": "not found"})
