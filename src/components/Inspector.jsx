@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import { childCounts, findNode } from "../graph/layout";
 import { fetchFile, saveFile, saveNotes, saveChats } from "../api";
@@ -14,7 +14,7 @@ import AiChatPanel from "./AiChatPanel";
 import CrgInsightPanels from "./CrgInsightPanels";
 import FileOutline from "./FileOutline";
 
-const RESIZE_DRAG_PX = 4;
+const RESIZE_DRAG_PX = 6;
 
 export default function Inspector({
   tree,
@@ -80,6 +80,60 @@ export default function Inspector({
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const ctxDisposable = useRef(null);
+  const didDragEdgeRef = useRef(false);
+  const edgeListenersRef = useRef(null);
+
+  const clearEdgeListeners = useCallback(() => {
+    const L = edgeListenersRef.current;
+    if (!L) return;
+    window.removeEventListener("pointermove", L.onMove);
+    window.removeEventListener("pointerup", L.onUp);
+    window.removeEventListener("pointercancel", L.onUp);
+    edgeListenersRef.current = null;
+  }, []);
+
+  useEffect(() => () => clearEdgeListeners(), [clearEdgeListeners]);
+
+  const onEdgePointerDown = useCallback(
+    (ev) => {
+      if (ev.button !== 0 || collapsed) return;
+      didDragEdgeRef.current = false;
+      clearEdgeListeners();
+
+      const startX = ev.clientX;
+      const startW = width ?? 440;
+      const pointerId = ev.pointerId;
+
+      const onMove = (e) => {
+        if (e.pointerId !== pointerId) return;
+        const dx = startX - e.clientX;
+        if (Math.abs(dx) < RESIZE_DRAG_PX) return;
+        didDragEdgeRef.current = true;
+        e.preventDefault();
+        const max = Math.max(360, Math.floor(window.innerWidth * 0.62));
+        onWidthChange?.(Math.min(max, Math.max(280, startW + dx)));
+      };
+
+      const onUp = (e) => {
+        if (e.pointerId !== pointerId) return;
+        clearEdgeListeners();
+      };
+
+      edgeListenersRef.current = { onMove, onUp };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [collapsed, width, onWidthChange, clearEdgeListeners]
+  );
+
+  const onEdgeClick = useCallback(() => {
+    if (didDragEdgeRef.current) {
+      didDragEdgeRef.current = false;
+      return;
+    }
+    onCollapsedChange?.(true);
+  }, [onCollapsedChange]);
 
   const { pathNote, selections } = useMemo(
     () => notesForPath(notes, selectedPath ?? ""),
@@ -397,55 +451,13 @@ export default function Inspector({
     );
   }
 
-  function onResizePointerDown(ev) {
-    if (ev.button !== 0) return;
-    ev.preventDefault();
-    const startX = ev.clientX;
-    const startW = width ?? 440;
-    const pointerId = ev.pointerId;
-    let dragging = false;
-    const target = ev.currentTarget;
-    try {
-      target.setPointerCapture(pointerId);
-    } catch {
-      /* ignore */
-    }
-
-    function onMove(e) {
-      if (e.pointerId !== pointerId) return;
-      const dx = startX - e.clientX;
-      if (!dragging && Math.abs(dx) < RESIZE_DRAG_PX) return;
-      dragging = true;
-      e.preventDefault();
-      const max = Math.max(360, Math.floor(window.innerWidth * 0.62));
-      const next = Math.min(max, Math.max(280, startW + dx));
-      onWidthChange?.(next);
-    }
-
-    function onUp(e) {
-      if (e.pointerId !== pointerId) return;
-      try {
-        target.releasePointerCapture(pointerId);
-      } catch {
-        /* ignore */
-      }
-      target.removeEventListener("pointermove", onMove);
-      target.removeEventListener("pointerup", onUp);
-      target.removeEventListener("pointercancel", onUp);
-      if (!dragging) onCollapsedChange?.(true);
-    }
-
-    target.addEventListener("pointermove", onMove);
-    target.addEventListener("pointerup", onUp);
-    target.addEventListener("pointercancel", onUp);
-  }
-
   return (
     <aside className="inspector is-ide" aria-label="Inspector">
       <button
         type="button"
         className="inspector-collapse-edge"
-        onPointerDown={onResizePointerDown}
+        onPointerDown={onEdgePointerDown}
+        onClick={onEdgeClick}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
