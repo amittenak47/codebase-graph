@@ -1,80 +1,59 @@
 # Codebase Graph
 
-Standalone filesystem graph explorer for **any** repository. Index a tree into
-`data.json`, browse it in a polished static viewer, and attach explanations in
-`notes.json`.
+Interactive filesystem graph for **any** repository — expand folders in place, hide
+nodes, pan/zoom, and edit notes or files in the side panel.
 
-## Ways to use it
+## Stack
 
-### 1. Point at any repo
+- **React + Vite** — app shell and inspector
+- **SVG graph** — in-place expand (camera preserved)
+- **`generate.py`** — one-shot tree index → `data.json`
+- **`server.py`** — static files + sandboxed `GET/PUT` for files and `notes.json`
 
-```bash
-python generate.py --root /path/to/any/repo
-python -m http.server 8765
-# open http://localhost:8765
-```
-
-### 2. Copy into an existing project
-
-```text
-my-project/
-  codebase-graph/     ← this tool
-  src/
-  ...
-```
+## Quick start
 
 ```bash
-cd my-project/codebase-graph
-python generate.py          # auto-detects parent repo
-python -m http.server 8765
+# Index a repo (writes data.json)
+python generate.py --root /path/to/repo
+
+# API + static (port 8765)
+python server.py
+
+# UI (dev) — proxies /api and data.json to the Python server
+npm install
+npm run dev
 ```
 
-### 3. Attach a clone beside the tool
+Open the URL Vite prints (usually http://127.0.0.1:5173).
 
-```text
-codebase-graph/           ← this tool (standalone checkout)
-  repo/                   ← git clone of the project you want to explore
-  generate.py
-  index.html
-  ...
-```
+### Production-style
 
 ```bash
-git clone <your-repo-url> repo
-python generate.py          # auto-detects ./repo
-python -m http.server 8765
+npm run build
+python server.py
+# open http://127.0.0.1:8765
 ```
 
-## Notes
+## Usage
 
-Edit `notes.json` (PR-friendly). Keys are repo-relative paths:
+- **Double-click** a directory to **focus** it — the graph compacts to that subtree (parent stub + children), so deep navigation stays readable.
+- **Drag nodes** to rearrange; use **Stretch** / **Depth** sliders to space the layout; **Reset positions** clears manual placement.
+- **Drag** the background to pan; **scroll** to zoom; **Fit** recenters; **Up** / **Root** / breadcrumbs change focus.
+- Expand/collapse and focus changes **animate** between layouts.
+- **Hide** / **Unhide** from the inspector (or Unhide all in the toolbar).
+- **Notes** — edit title/body and Save note (writes `notes.json` via the API).
+- **Files** — when a file is selected, view/edit contents and Save file (writes into the scanned repo root from `data.json`).
 
-```json
-{
-  "": { "title": "Root", "body": "Overview of the project." },
-  "src/main": { "title": "Main", "body": "Application entrypoint." }
-}
-```
+## API
 
-## Exclusions
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/api/meta` | Root path / stats |
+| GET/PUT | `/api/notes` | Load/save notes object |
+| GET/PUT | `/api/file?path=` / body `{path,content}` | Load/save UTF-8 file under repo root |
 
-Always skipped: `.git`, `node_modules`, `target`, `dist`, `build`, caches,
-editor dirs, and a nested `codebase-graph` folder (so the tool does not index itself).
+Paths are sandboxed to `root_path` in `data.json`.
 
-Default path prefix skip: `tests/wpt` (huge in some engines; harmless elsewhere).
+## Layout modes for the tool itself
 
-```bash
-python generate.py --root ../servo --no-default-excludes
-python generate.py --root ../servo --exclude vendor --exclude third_party/huge
-python generate.py --check
-```
-
-## Develop
-
-No build step. Viewer is static HTML/CSS/JS. Regenerate after tree changes:
-
-```bash
-python generate.py --root <repo>
-```
-
-`data.json` is gitignored — generate it locally for the repo you are exploring.
+See `generate.py --help` for `--root`, embedded `codebase-graph/` parent detection, and `./repo` attach.
