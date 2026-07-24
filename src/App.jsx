@@ -9,7 +9,9 @@ import {
   segmentsFromPath,
 } from "./graph/layout";
 import Inspector from "./components/Inspector";
-import BookmarkBar from "./components/BookmarkBar";
+import TopBar from "./components/TopBar";
+import LeftRail from "./components/LeftRail";
+import CommandPalette from "./components/CommandPalette";
 import FileWorkspace from "./components/FileWorkspace";
 import SettingsModal from "./components/SettingsModal";
 import { loadBookmarks, saveBookmarks } from "./bookmarks";
@@ -40,9 +42,13 @@ export default function App() {
   const [selectedPath, setSelectedPath] = useState("");
   const [selectedSegments, setSelectedSegments] = useState([]);
   const [selectedKind, setSelectedKind] = useState("dir");
-  const [query, setQuery] = useState("");
-  const [searchIndex, setSearchIndex] = useState(0);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [leftRailCollapsed, setLeftRailCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [inspectorWidth, setInspectorWidth] = useState(() => {
+    const raw = Number(localStorage.getItem("codebase-graph-inspector-width"));
+    return Number.isFinite(raw) && raw >= 280 ? Math.min(900, raw) : 440;
+  });
   const [bookmarks, setBookmarks] = useState([]);
   const [stageMode, setStageMode] = useState("graph"); // 'graph' | 'workspace'
   const [openPanes, setOpenPanes] = useState([]); // { id, kind: 'file'|'graph', path?, spanRow? }[]
@@ -61,21 +67,6 @@ export default function App() {
   }
 
   const flatIndex = useMemo(() => (tree ? buildFlatIndex(tree) : []), [tree]);
-
-  const searchHits = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    const hits = [];
-    for (const item of flatIndex) {
-      if (`${item.name} ${item.path}`.toLowerCase().includes(q)) hits.push(item);
-      if (hits.length >= 40) break;
-    }
-    return hits;
-  }, [flatIndex, query]);
-
-  useEffect(() => {
-    setSearchIndex(0);
-  }, [query]);
 
   useEffect(() => {
     const saved = localStorage.getItem("codebase-graph-theme");
@@ -107,6 +98,10 @@ export default function App() {
     if (!rootName) return;
     saveBookmarks(rootName, bookmarks);
   }, [bookmarks, rootName]);
+
+  useEffect(() => {
+    localStorage.setItem("codebase-graph-inspector-width", String(inspectorWidth));
+  }, [inspectorWidth]);
 
   useEffect(() => {
     const path = selectedKind === "file" ? selectedPath : "";
@@ -235,7 +230,7 @@ export default function App() {
       }
       setGraphMode(mode);
       setStageMode("graph");
-      setAutoFit(true);
+      setFitToWindow(true);
     },
     [selectedPath, selectedKind, rootPath, graphMode, focusPath]
   );
@@ -246,7 +241,7 @@ export default function App() {
     setStructuralLoading(false);
     setStructuralError("");
     setStructuralOriginFocus(null);
-    setAutoFit(true);
+    setFitToWindow(true);
   }, []);
 
   /** Exit structural view and restore the directory focus from when you entered. */
@@ -347,7 +342,7 @@ export default function App() {
         if (cancelled) return;
         setStructuralGraph(graph);
         setStructuralLoading(false);
-        setAutoFit(true);
+        setFitToWindow(true);
       } catch (err) {
         if (cancelled) return;
         setStructuralError(err.message || String(err));
@@ -516,7 +511,7 @@ export default function App() {
     setPageByPath((prev) => ({ ...prev, [parentPathKey]: page }));
   }, []);
 
-  function revealHit(hit, { keepQuery = false, queryText = "" } = {}) {
+  function revealHit(hit) {
     const focus =
       hit.kind === "dir" ? hit.path : pathKey(hit.segments.slice(0, -1));
     setFocusPath(focus);
@@ -532,27 +527,18 @@ export default function App() {
     setSelectedSegments(hit.segments);
     setSelectedKind(hit.kind);
     setInspectorCollapsed(false);
-    if (keepQuery) {
-      setQuery(queryText || hit.name || hit.path || "");
-      setSearchIndex(0);
-    } else {
-      setQuery("");
-    }
   }
 
-  /** Double-click a file: fill path search and jump to it. */
+  /** Reveal a path on the graph (from palette or inspector title double-click). */
   const jumpToFile = useCallback((path, name, kind = "file") => {
     if (path == null) return;
     const segs = segmentsFromPath(path);
-    revealHit(
-      {
-        path,
-        name: name || segs[segs.length - 1] || path,
-        kind: kind === "dir" ? "dir" : "file",
-        segments: segs,
-      },
-      { keepQuery: true, queryText: name || segs[segs.length - 1] || path }
-    );
+    revealHit({
+      path,
+      name: name || segs[segs.length - 1] || path,
+      kind: kind === "dir" ? "dir" : "file",
+      segments: segs,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- revealHit is stable enough for this UI action
   }, []);
 
@@ -567,6 +553,92 @@ export default function App() {
     root.setAttribute("data-theme", next);
     localStorage.setItem("codebase-graph-theme", next);
   }
+
+  useEffect(() => {
+    function onKey(e) {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
+      if (e.key === "/" && !mod) {
+        const t = e.target;
+        const tag = t?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || t?.isContentEditable) return;
+        e.preventDefault();
+        setPaletteOpen(true);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const paletteCommands = useMemo(
+    () => [
+      {
+        id: "pack",
+        label: "Pack graph into frame",
+        keywords: "pack fit layout",
+        run: () => {
+          setPackToFrame(true);
+          setStageMode("graph");
+        },
+      },
+      {
+        id: "window",
+        label: "Fit graph to window",
+        keywords: "window fit zoom",
+        run: () => {
+          setFitToWindow(true);
+          setStageMode("graph");
+        },
+      },
+      {
+        id: "reset-layout",
+        label: "Reset node positions",
+        keywords: "reset layout clear",
+        run: () => setOverrides({}),
+      },
+      {
+        id: "focus-root",
+        label: "Focus repository root",
+        keywords: "root home",
+        run: () => onFocusRoot(),
+      },
+      {
+        id: "stage-graph",
+        label: "Switch to Graph",
+        keywords: "graph view",
+        run: () => setStageMode("graph"),
+      },
+      {
+        id: "stage-workspace",
+        label: "Switch to Workspace",
+        keywords: "workspace panes",
+        run: () => setStageMode("workspace"),
+      },
+      {
+        id: "settings",
+        label: "Open settings",
+        keywords: "settings ai",
+        run: () => setSettingsOpen(true),
+      },
+      {
+        id: "theme",
+        label: "Toggle theme",
+        keywords: "dark light theme",
+        run: () => toggleTheme(),
+      },
+      {
+        id: "dock",
+        label: "Dock graph into workspace",
+        keywords: "dock pane",
+        run: () => dockGraphToWorkspace(),
+      },
+    ],
+    [onFocusRoot, dockGraphToWorkspace]
+  );
 
   const focusSegs = segmentsFromPath(focusPath);
   const crumbs = useMemo(() => {
@@ -599,228 +671,119 @@ export default function App() {
     );
   }
 
-  return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <div className="brand-text">
-            <span className="brand-title">{rootName}</span>
-            <span className="brand-subtitle">Codebase Graph</span>
-          </div>
-        </div>
+  const graphProps = {
+    tree,
+    expanded,
+    hidden,
+    pageByPath,
+    selectedPath,
+    focusPath,
+    rootName,
+    spacingX,
+    spacingY,
+    maxDepthBelow,
+    overrides,
+    onOverridesChange: setOverrides,
+    onSelect,
+    onToggleExpand,
+    onFocus,
+    onMore,
+    onOpenFile: (path) => openFilePane(path, null, { stayOnGraph: true }),
+    onJumpToFile: jumpToFile,
+    fitToWindow,
+    onFitToWindowChange: setFitToWindow,
+    packToFrame,
+    onPackToFrameChange: setPackToFrame,
+    onSpacingXChange: setSpacingX,
+    onSpacingYChange: setSpacingY,
+    onMaxDepthChange: setMaxDepthBelow,
+    onResetOverrides: () => setOverrides({}),
+    onDock: dockGraphToWorkspace,
+    onFocusRoot,
+    onHidePaths,
+    onUnhide,
+    onUnhideAll: () => setHidden(new Set()),
+    inspectorCollapsed,
+    searchItems: flatIndex,
+    onRevealHit: revealHit,
+    relationEdges,
+    structuralGraph,
+    structuralLoading,
+    structuralError,
+    structuralPendingPath: graphMode !== "files" && selectedKind === "file" ? selectedPath : "",
+    structuralOriginFocus,
+    onExitToOrigin: exitStructuralToOrigin,
+    onExitToCurrentFile: exitStructuralToCurrentFile,
+  };
 
-        <nav className="breadcrumb" aria-label="Focus path">
-          {crumbs.map((c, i) => (
-            <span key={c.path + i} className="crumb-wrap">
-              {i > 0 && <span className="crumb-sep">/</span>}
+  return (
+    <div
+      className={`app cg-app${leftRailCollapsed ? " left-collapsed" : ""}${
+        inspectorCollapsed ? " inspector-collapsed" : ""
+      }`}
+      style={{ "--inspector-width": `${inspectorWidth}px` }}
+    >
+      <TopBar
+        rootName={rootName}
+        crumbs={crumbs}
+        stageMode={stageMode}
+        onStageMode={setStageMode}
+        stats={stats}
+        generatedAt={generatedAt}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onToggleTheme={toggleTheme}
+        onCrumb={(c) => {
+          onFocus(c.path);
+          onSelect(c.path, c.segments, "dir");
+        }}
+      />
+
+      <div className="cg-body">
+        <LeftRail
+          tree={tree}
+          rootName={rootName}
+          expanded={expanded}
+          selectedPath={selectedPath}
+          bookmarks={bookmarks}
+          collapsed={leftRailCollapsed}
+          onCollapsedChange={setLeftRailCollapsed}
+          onToggleExpand={onToggleExpand}
+          onSelect={onSelect}
+          onFocus={onFocus}
+          onOpenBookmark={openBookmark}
+          onRemoveBookmark={removeBookmark}
+        />
+
+        <section className="stage cg-stage" aria-label="Stage">
+          {stageMode === "workspace" && (
+            <div className="cg-workspace-tools" role="group" aria-label="Workspace">
               <button
                 type="button"
-                className={`crumb${i === crumbs.length - 1 ? " is-current" : ""}`}
-                onClick={() => {
-                  onFocus(c.path);
-                  onSelect(c.path, c.segments, "dir");
-                }}
+                className="text-btn"
+                onClick={() => placeGraphPane()}
+                disabled={openPanes.some((p) => p.kind === "graph") || openPanes.length >= 4}
+                title="Add the directory graph as a pane"
               >
-                {c.label}
+                Add graph
               </button>
-            </span>
-          ))}
-        </nav>
-
-        <div className="topbar-actions">
-          <label className="search">
-            <span className="search-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
-            </span>
-            <input
-              type="search"
-              placeholder="Search paths…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setSearchIndex((i) => Math.min(searchHits.length - 1, i + 1));
-                } else if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setSearchIndex((i) => Math.max(0, i - 1));
-                } else if (e.key === "Enter" && searchHits[searchIndex]) {
-                  revealHit(searchHits[searchIndex]);
-                } else if (e.key === "Escape") {
-                  setQuery("");
-                }
-              }}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <kbd className="search-kbd">/</kbd>
-          </label>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setSettingsOpen(true)}
-            title="AI settings"
-            aria-label="AI settings"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"
-                stroke="currentColor"
-                strokeWidth="1.75"
-              />
-              <path
-                d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.1.7.6 1.2 1.3 1.4H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.1Z"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="icon-btn theme-toggle"
-            onClick={toggleTheme}
-            title="Toggle theme"
-            aria-label="Toggle theme"
-          >
-            <svg className="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M21 14.3A9 9 0 1 1 9.7 3 7.2 7.2 0 0 0 21 14.3Z"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <svg className="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth="1.75" />
-              <path
-                d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-        </div>
-      </header>
-
-      <div className={`main${inspectorCollapsed ? " inspector-collapsed" : ""}`}>
-        <section className="stage" aria-label="Graph">
-          <div className="stage-toolbar">
-            <div className="stage-toolbar-left">
-              <div className="view-toggle" role="group" aria-label="Stage view">
+              {openPanes.length > 0 && (
                 <button
                   type="button"
-                  className={`text-btn${stageMode === "graph" ? " accent" : ""}`}
-                  onClick={() => setStageMode("graph")}
+                  className="text-btn"
+                  onClick={() => {
+                    setOpenPanes([]);
+                    setActivePaneId(null);
+                  }}
                 >
-                  Graph
+                  Close all
                 </button>
-                <button
-                  type="button"
-                  className={`text-btn${stageMode === "workspace" ? " accent" : ""}`}
-                  onClick={() => setStageMode("workspace")}
-                  title="Multi-pane workspace (files + docked graph)"
-                >
-                  Workspace{openPanes.length ? ` (${openPanes.length})` : ""}
-                </button>
-              </div>
-              <p className="stage-meta" title={stats ? `generated ${generatedAt || "—"}` : ""}>
-                {stats ? `${stats.dirs} dirs · ${stats.files} files` : "—"}
-                {hidden.size > 0 ? ` · ${hidden.size} hidden` : ""}
-              </p>
-            </div>
-
-            <div className="stage-toolbar-tools">
-              {stageMode === "workspace" && (
-                <div className="tool-cluster" role="group" aria-label="Workspace">
-                  <span className="tool-cluster-label">Panes</span>
-                  <button
-                    type="button"
-                    className="text-btn"
-                    onClick={() => placeGraphPane()}
-                    disabled={openPanes.some((p) => p.kind === "graph") || openPanes.length >= 4}
-                    title="Add the directory graph as a pane"
-                  >
-                    Add graph
-                  </button>
-                  {openPanes.length > 0 && (
-                    <button
-                      type="button"
-                      className="text-btn"
-                      onClick={() => {
-                        setOpenPanes([]);
-                        setActivePaneId(null);
-                      }}
-                    >
-                      Close all
-                    </button>
-                  )}
-                </div>
               )}
             </div>
-          </div>
-
-          <BookmarkBar
-            bookmarks={bookmarks}
-            selectedPath={selectedPath}
-            onOpen={openBookmark}
-            onRemove={removeBookmark}
-          />
+          )}
 
           {stageMode === "graph" ? (
-            <GraphView
-              tree={tree}
-              expanded={expanded}
-              hidden={hidden}
-              pageByPath={pageByPath}
-              selectedPath={selectedPath}
-              focusPath={focusPath}
-              rootName={rootName}
-              spacingX={spacingX}
-              spacingY={spacingY}
-              maxDepthBelow={maxDepthBelow}
-              overrides={overrides}
-              onOverridesChange={setOverrides}
-              onSelect={onSelect}
-              onToggleExpand={onToggleExpand}
-              onFocus={onFocus}
-              onMore={onMore}
-            onOpenFile={(path) => openFilePane(path, null, { stayOnGraph: true })}
-            onJumpToFile={jumpToFile}
-            fitToWindow={fitToWindow}
-            onFitToWindowChange={setFitToWindow}
-            packToFrame={packToFrame}
-            onPackToFrameChange={setPackToFrame}
-            onSpacingXChange={setSpacingX}
-            onSpacingYChange={setSpacingY}
-            onMaxDepthChange={setMaxDepthBelow}
-            onResetOverrides={() => setOverrides({})}
-            onDock={dockGraphToWorkspace}
-            showDock={stageMode === "graph"}
-            onFocusRoot={onFocusRoot}
-            onHidePaths={onHidePaths}
-            onUnhide={onUnhide}
-            onUnhideAll={() => setHidden(new Set())}
-            inspectorCollapsed={inspectorCollapsed}
-            searchItems={flatIndex}
-            onRevealHit={revealHit}
-            relationEdges={relationEdges}
-            structuralGraph={structuralGraph}
-            structuralLoading={structuralLoading}
-            structuralError={structuralError}
-            structuralPendingPath={
-              graphMode !== "files" && selectedKind === "file" ? selectedPath : ""
-            }
-            structuralOriginFocus={structuralOriginFocus}
-            onExitToOrigin={exitStructuralToOrigin}
-            onExitToCurrentFile={exitStructuralToCurrentFile}
-          />
+            <GraphView {...graphProps} showDock />
           ) : (
             <FileWorkspace
               panes={openPanes}
@@ -831,74 +794,8 @@ export default function App() {
               onDropPath={dropPathIntoSlot}
               onPlaceGraph={placeGraphPane}
               onToggleSpanRow={toggleSpanRow}
-              renderGraph={() => (
-                <GraphView
-                  tree={tree}
-                  expanded={expanded}
-                  hidden={hidden}
-                  pageByPath={pageByPath}
-                  selectedPath={selectedPath}
-                  focusPath={focusPath}
-                  rootName={rootName}
-                  spacingX={spacingX}
-                  spacingY={spacingY}
-                  maxDepthBelow={maxDepthBelow}
-                  overrides={overrides}
-                  onOverridesChange={setOverrides}
-                  onSelect={onSelect}
-                  onToggleExpand={onToggleExpand}
-                  onFocus={onFocus}
-                  onMore={onMore}
-                  onOpenFile={(path) => openFilePane(path, null, { stayOnGraph: true })}
-                  onJumpToFile={jumpToFile}
-                  fitToWindow={fitToWindow}
-                  onFitToWindowChange={setFitToWindow}
-                  packToFrame={packToFrame}
-                  onPackToFrameChange={setPackToFrame}
-                  onSpacingXChange={setSpacingX}
-                  onSpacingYChange={setSpacingY}
-                  onMaxDepthChange={setMaxDepthBelow}
-                  onResetOverrides={() => setOverrides({})}
-                  onDock={dockGraphToWorkspace}
-                  showDock={false}
-                  onFocusRoot={onFocusRoot}
-                  onHidePaths={onHidePaths}
-                  onUnhide={onUnhide}
-                  onUnhideAll={() => setHidden(new Set())}
-                  inspectorCollapsed={inspectorCollapsed}
-                  searchItems={flatIndex}
-                  onRevealHit={revealHit}
-                  relationEdges={relationEdges}
-                  structuralGraph={structuralGraph}
-                  structuralLoading={structuralLoading}
-                  structuralError={structuralError}
-                  structuralPendingPath={
-                    graphMode !== "files" && selectedKind === "file" ? selectedPath : ""
-                  }
-                  structuralOriginFocus={structuralOriginFocus}
-                  onExitToOrigin={exitStructuralToOrigin}
-                  onExitToCurrentFile={exitStructuralToCurrentFile}
-                />
-              )}
+              renderGraph={() => <GraphView {...graphProps} showDock={false} />}
             />
-          )}
-
-          {query.trim() && searchHits.length > 0 && (
-            <div className="search-results">
-              {searchHits.map((h, i) => (
-                <button
-                  key={h.path + h.name}
-                  type="button"
-                  className={`search-item${i === searchIndex ? " is-active" : ""}`}
-                  onClick={() => revealHit(h)}
-                >
-                  <span className="search-item-name">
-                    {h.name} <span className="muted">· {h.kind}</span>
-                  </span>
-                  <span className="search-item-path">{h.path || rootName}</span>
-                </button>
-              ))}
-            </div>
           )}
         </section>
 
@@ -920,6 +817,8 @@ export default function App() {
           onFocus={onFocus}
           collapsed={inspectorCollapsed}
           onCollapsedChange={setInspectorCollapsed}
+          width={inspectorWidth}
+          onWidthChange={setInspectorWidth}
           isBookmarked={isBookmarked(selectedPath)}
           onToggleBookmark={() => {
             const name =
@@ -941,6 +840,16 @@ export default function App() {
           onJumpToFile={jumpToFile}
         />
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        flatIndex={flatIndex}
+        commands={paletteCommands}
+        onRevealPath={(item) => revealHit(item)}
+        onOpenFile={(path) => openFilePane(path)}
+        onRunCommand={(cmd) => cmd.run?.()}
+      />
 
       <SettingsModal
         open={settingsOpen}

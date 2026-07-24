@@ -14,6 +14,8 @@ import AiChatPanel from "./AiChatPanel";
 import CrgInsightPanels from "./CrgInsightPanels";
 import FileOutline from "./FileOutline";
 
+const RESIZE_DRAG_PX = 4;
+
 export default function Inspector({
   tree,
   rootName,
@@ -32,6 +34,8 @@ export default function Inspector({
   onFocus,
   collapsed,
   onCollapsedChange,
+  width,
+  onWidthChange,
   isBookmarked,
   onToggleBookmark,
   onOpenInWorkspace,
@@ -393,13 +397,45 @@ export default function Inspector({
     );
   }
 
+  function onResizePointerDown(ev) {
+    if (ev.button !== 0) return;
+    const startX = ev.clientX;
+    const startW = width ?? 440;
+    let dragging = false;
+    const target = ev.currentTarget;
+    target.setPointerCapture?.(ev.pointerId);
+
+    function onMove(e) {
+      const dx = startX - e.clientX;
+      if (!dragging && Math.abs(dx) < RESIZE_DRAG_PX) return;
+      dragging = true;
+      e.preventDefault();
+      const max = Math.max(360, Math.floor(window.innerWidth * 0.62));
+      const next = Math.min(max, Math.max(280, startW + dx));
+      onWidthChange?.(next);
+    }
+
+    function onUp(e) {
+      target.releasePointerCapture?.(e.pointerId);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (!dragging) onCollapsedChange?.(true);
+    }
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
   return (
     <aside className="inspector is-ide" aria-label="Inspector">
       <button
         type="button"
         className="inspector-collapse-edge"
-        onClick={() => onCollapsedChange(true)}
-        title="Collapse panel"
+        onPointerDown={onResizePointerDown}
+        title="Drag to resize · click to collapse"
+        aria-label="Resize or collapse inspector"
       >
         <span className="collapse-edge-label">Collapse</span>
       </button>
