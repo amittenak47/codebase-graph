@@ -385,8 +385,8 @@ export default function GraphView({
   function releaseCameraLocks() {
     if (performance.now() < ignoreReleaseUntil.current) return;
     if (nodePointerActive.current) return;
+    // Window/Fit sticky fit exits on pan/zoom; Pack stays on until toggled off.
     if (fitToWindowRef.current && onFitToWindowChangeRef.current) onFitToWindowChangeRef.current(false);
-    if (packToFrameRef.current && onPackToFrameChangeRef.current) onPackToFrameChangeRef.current(false);
   }
 
   function cameraForLayout(layout, { focusChanged = false, prev = null } = {}) {
@@ -396,8 +396,8 @@ export default function GraphView({
         : fitAfterStructuralChange(prev, layout, wrapRef.current);
     }
     if (packToFrameRef.current) {
-      // Overrides are already centered on the open viewport; keep camera.
-      return { zoom: clampPackZoom(zoomRef.current), pan: { ...panRef.current } };
+      // Pack is a layout lock; camera stays under user control (zoom/pan free).
+      return { zoom: zoomRef.current, pan: { ...panRef.current } };
     }
     return null;
   }
@@ -517,18 +517,30 @@ export default function GraphView({
   const applyFit = useCallback(
     (animate = false, mode = "auto") => {
       const run = () => {
+        const layoutNodes =
+          overrides && Object.keys(overrides).length
+            ? targetLayout.nodes.map((n) => {
+                const o = overrides[n.id];
+                return o ? { ...n, x: o.x, y: o.y } : n;
+              })
+            : targetLayout.nodes;
+        const layoutForCam =
+          layoutNodes === targetLayout.nodes
+            ? targetLayout
+            : { ...targetLayout, nodes: layoutNodes };
+
         let cam;
         if (mode === "window") {
-          cam = fitCamera(targetLayout, wrapRef.current);
+          cam = fitCamera(layoutForCam, wrapRef.current, layoutNodes);
         } else if (mode === "pack") {
           // Keep current pan/zoom — packed overrides are already viewport-centered.
-          cam = { zoom: clampPackZoom(zoomRef.current), pan: { ...panRef.current } };
+          cam = { zoom: zoomRef.current, pan: { ...panRef.current } };
         } else if (mode === "legible") {
-          cam = fitLegible(targetLayout, wrapRef.current, focusPath);
+          cam = fitLegible(layoutForCam, wrapRef.current, focusPath);
         } else {
           cam =
-            cameraForLayout(targetLayout, { focusChanged: true }) ||
-            fitLegible(targetLayout, wrapRef.current, focusPath);
+            cameraForLayout(layoutForCam, { focusChanged: true }) ||
+            fitLegible(layoutForCam, wrapRef.current, focusPath);
         }
         if (animate) animateCameraTo(cam);
         else {
@@ -538,7 +550,7 @@ export default function GraphView({
       };
       requestAnimationFrame(() => requestAnimationFrame(run));
     },
-    [targetLayout, animateCameraTo, focusPath]
+    [targetLayout, animateCameraTo, focusPath, overrides]
   );
 
   // Structural transition: fly-out exits, morph/keep survivors, appear entrants + camera fit
@@ -724,11 +736,7 @@ export default function GraphView({
 
     const el = wrapRef.current;
     if (!el || !targetLayout.nodes.length) return;
-    const z = clampPackZoom(zoomRef.current);
-    if (Math.abs(z - zoomRef.current) > 0.01) {
-      setZoom(z);
-      zoomRef.current = z;
-    }
+    const z = zoomRef.current;
     // Compact tree pack + center on the current viewport (varying edge lengths).
     const packed = computePackedOverrides(
       targetLayout.nodes,
@@ -929,7 +937,7 @@ export default function GraphView({
   }, [overrides, onOverridesChange, multiSelected.size]);
 
   useEffect(() => {
-    const handler = () => applyFit(true);
+    const handler = (ev) => applyFit(true, ev?.detail?.mode || "auto");
     window.addEventListener("codebase-graph-fit", handler);
     return () => window.removeEventListener("codebase-graph-fit", handler);
   }, [applyFit]);
@@ -958,7 +966,7 @@ export default function GraphView({
       timer = setTimeout(() => {
         if (!fitToWindowRef.current && !packToFrameRef.current) return;
         if (packToFrameRef.current) {
-          const z = clampPackZoom(zoomRef.current);
+          const z = zoomRef.current;
           const packed = computePackedOverrides(targetLayout.nodes, w, h, z, {
             pan: panRef.current,
             edges: targetLayout.edges,
@@ -1534,7 +1542,7 @@ export default function GraphView({
             type="button"
             className={`gv-tool-btn${packToFrame ? " is-active" : ""}`}
             onClick={() => onPackToFrameChange?.(!packToFrame)}
-            title="Pack visible nodes into the frame"
+            title="Pack layout into the frame (stays on until toggled off)"
             aria-pressed={packToFrame}
           >
             Pack
@@ -1543,21 +1551,23 @@ export default function GraphView({
             type="button"
             className="gv-tool-btn"
             onClick={() => {
-              if (packToFrame) onPackToFrameChange?.(false);
               if (fitToWindow) onFitToWindowChange?.(false);
               ignoreReleaseUntil.current = performance.now() + 220;
               applyFit(true, "legible");
             }}
-            title="Fit at a readable zoom"
+            title="One-shot: readable zoom"
           >
             Fit
           </button>
           <button
             type="button"
-            className={`gv-tool-btn${fitToWindow ? " is-active" : ""}`}
-            onClick={() => onFitToWindowChange?.(!fitToWindow)}
-            title="Zoom so the entire visible graph fits in the window"
-            aria-pressed={fitToWindow}
+            className="gv-tool-btn"
+            onClick={() => {
+              if (fitToWindow) onFitToWindowChange?.(false);
+              ignoreReleaseUntil.current = performance.now() + 220;
+              applyFit(true, "window");
+            }}
+            title="One-shot: fit entire graph in the window"
           >
             Window
           </button>

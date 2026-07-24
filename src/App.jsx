@@ -590,8 +590,23 @@ export default function App() {
         label: "Fit graph to window",
         keywords: "window fit zoom",
         run: () => {
-          setFitToWindow(true);
+          setFitToWindow(false);
           setStageMode("graph");
+          requestAnimationFrame(() => {
+            window.dispatchEvent(new CustomEvent("codebase-graph-fit", { detail: { mode: "window" } }));
+          });
+        },
+      },
+      {
+        id: "fit",
+        label: "Readable zoom (Fit)",
+        keywords: "fit legible zoom",
+        run: () => {
+          setFitToWindow(false);
+          setStageMode("graph");
+          requestAnimationFrame(() => {
+            window.dispatchEvent(new CustomEvent("codebase-graph-fit", { detail: { mode: "legible" } }));
+          });
         },
       },
       {

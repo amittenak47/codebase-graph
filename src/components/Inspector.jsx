@@ -399,13 +399,20 @@ export default function Inspector({
 
   function onResizePointerDown(ev) {
     if (ev.button !== 0) return;
+    ev.preventDefault();
     const startX = ev.clientX;
     const startW = width ?? 440;
+    const pointerId = ev.pointerId;
     let dragging = false;
     const target = ev.currentTarget;
-    target.setPointerCapture?.(ev.pointerId);
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      /* ignore */
+    }
 
     function onMove(e) {
+      if (e.pointerId !== pointerId) return;
       const dx = startX - e.clientX;
       if (!dragging && Math.abs(dx) < RESIZE_DRAG_PX) return;
       dragging = true;
@@ -416,16 +423,21 @@ export default function Inspector({
     }
 
     function onUp(e) {
-      target.releasePointerCapture?.(e.pointerId);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      if (e.pointerId !== pointerId) return;
+      try {
+        target.releasePointerCapture(pointerId);
+      } catch {
+        /* ignore */
+      }
+      target.removeEventListener("pointermove", onMove);
+      target.removeEventListener("pointerup", onUp);
+      target.removeEventListener("pointercancel", onUp);
       if (!dragging) onCollapsedChange?.(true);
     }
 
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    target.addEventListener("pointermove", onMove);
+    target.addEventListener("pointerup", onUp);
+    target.addEventListener("pointercancel", onUp);
   }
 
   return (
@@ -434,6 +446,12 @@ export default function Inspector({
         type="button"
         className="inspector-collapse-edge"
         onPointerDown={onResizePointerDown}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onCollapsedChange?.(true);
+          }
+        }}
         title="Drag to resize · click to collapse"
         aria-label="Resize or collapse inspector"
       >
