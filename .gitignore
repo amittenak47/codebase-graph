@@ -1,0 +1,8 @@
+# Generated per-repo; do not commit machine-specific indexes by default
+data.json
+__pycache__/
+*.pyc
+.DS_Store
+.venv/
+venv/
+repo/
