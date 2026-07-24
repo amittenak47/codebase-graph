@@ -35,7 +35,6 @@ export default function App() {
   const [spacingX, setSpacingX] = useState(1.2);
   const [spacingY, setSpacingY] = useState(1.1);
   const [maxDepthBelow, setMaxDepthBelow] = useState(2);
-  const [autoFit, setAutoFit] = useState(true);
   const [fitToWindow, setFitToWindow] = useState(false);
   const [packToFrame, setPackToFrame] = useState(false);
   const [selectedPath, setSelectedPath] = useState("");
@@ -794,8 +793,6 @@ export default function App() {
               onMore={onMore}
             onOpenFile={(path) => openFilePane(path, null, { stayOnGraph: true })}
             onJumpToFile={jumpToFile}
-            autoFit={autoFit}
-            onAutoFitChange={setAutoFit}
             fitToWindow={fitToWindow}
             onFitToWindowChange={setFitToWindow}
             packToFrame={packToFrame}
@@ -854,8 +851,6 @@ export default function App() {
                   onMore={onMore}
                   onOpenFile={(path) => openFilePane(path, null, { stayOnGraph: true })}
                   onJumpToFile={jumpToFile}
-                  autoFit={autoFit}
-                  onAutoFitChange={setAutoFit}
                   fitToWindow={fitToWindow}
                   onFitToWindowChange={setFitToWindow}
                   packToFrame={packToFrame}

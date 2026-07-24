@@ -186,8 +186,6 @@ export default function GraphView({
   onMore,
   onOpenFile,
   onJumpToFile,
-  autoFit = true,
-  onAutoFitChange,
   fitToWindow = false,
   onFitToWindowChange,
   packToFrame = false,
@@ -223,8 +221,6 @@ export default function GraphView({
   const nodeDrag = useRef(null);
   const lastTap = useRef({ id: null, t: 0, x: 0, y: 0 });
   const didInitialFit = useRef(false);
-  const autoFitRef = useRef(autoFit);
-  const onAutoFitChangeRef = useRef(onAutoFitChange);
   const fitToWindowRef = useRef(fitToWindow);
   const onFitToWindowChangeRef = useRef(onFitToWindowChange);
   const packToFrameRef = useRef(packToFrame);
@@ -250,12 +246,6 @@ export default function GraphView({
   const cameraAnimRef = useRef(null);
   const focusRef = useRef(focusPath);
 
-  useEffect(() => {
-    autoFitRef.current = autoFit;
-  }, [autoFit]);
-  useEffect(() => {
-    onAutoFitChangeRef.current = onAutoFitChange;
-  }, [onAutoFitChange]);
   useEffect(() => {
     fitToWindowRef.current = fitToWindow;
   }, [fitToWindow]);
@@ -372,7 +362,6 @@ export default function GraphView({
   function releaseCameraLocks() {
     if (performance.now() < ignoreReleaseUntil.current) return;
     if (nodePointerActive.current) return;
-    if (autoFitRef.current && onAutoFitChangeRef.current) onAutoFitChangeRef.current(false);
     if (fitToWindowRef.current && onFitToWindowChangeRef.current) onFitToWindowChangeRef.current(false);
     if (packToFrameRef.current && onPackToFrameChangeRef.current) onPackToFrameChangeRef.current(false);
   }
@@ -386,14 +375,6 @@ export default function GraphView({
     if (packToFrameRef.current) {
       // Overrides are already centered on the open viewport; keep camera.
       return { zoom: clampPackZoom(zoomRef.current), pan: { ...panRef.current } };
-    }
-    if (autoFitRef.current) {
-      return focusChanged || !prev
-        ? fitLegible(layout, wrapRef.current, focusPath)
-        : fitAfterStructuralChange(prev, layout, wrapRef.current, {
-            legible: true,
-            focusPath,
-          });
     }
     return null;
   }
@@ -588,10 +569,10 @@ export default function GraphView({
       });
 
     const duration = focusChanged ? ANIM_MS + 80 : ANIM_MS;
-    if (autoFitRef.current || fitToWindowRef.current || packToFrameRef.current) {
+    if (fitToWindowRef.current || packToFrameRef.current) {
       ignoreReleaseUntil.current = performance.now() + duration + 120;
       const fitNow = () => {
-        if (!autoFitRef.current && !fitToWindowRef.current && !packToFrameRef.current) return;
+        if (!fitToWindowRef.current && !packToFrameRef.current) return;
         const cam = cameraForLayout(next, { focusChanged, prev });
         if (cam) animateCameraTo(cam, duration);
       };
@@ -686,29 +667,16 @@ export default function GraphView({
     }
   }, [targetLayout.nodes.length, applyFit]);
 
-  const prevAutoFit = useRef(autoFit);
-  useEffect(() => {
-    const wasOn = prevAutoFit.current;
-    prevAutoFit.current = autoFit;
-    if (autoFit && !wasOn && didInitialFit.current) {
-      if (fitToWindow) onFitToWindowChange?.(false);
-      if (packToFrame) onPackToFrameChange?.(false);
-      ignoreReleaseUntil.current = performance.now() + 200;
-      applyFit(true, "legible");
-    }
-  }, [autoFit, fitToWindow, packToFrame, onFitToWindowChange, onPackToFrameChange, applyFit]);
-
   const prevFitToWindow = useRef(fitToWindow);
   useEffect(() => {
     const wasOn = prevFitToWindow.current;
     prevFitToWindow.current = fitToWindow;
     if (fitToWindow && !wasOn && didInitialFit.current) {
-      if (autoFit) onAutoFitChange?.(false);
       if (packToFrame) onPackToFrameChange?.(false);
       ignoreReleaseUntil.current = performance.now() + 200;
       applyFit(true, "window");
     }
-  }, [fitToWindow, autoFit, packToFrame, onAutoFitChange, onPackToFrameChange, applyFit]);
+  }, [fitToWindow, packToFrame, onPackToFrameChange, applyFit]);
 
   const prevPack = useRef(packToFrame);
   const packStructureKey = useMemo(
@@ -729,7 +697,6 @@ export default function GraphView({
       return;
     }
     if (!didInitialFit.current) return;
-    if (autoFit) onAutoFitChange?.(false);
     if (fitToWindow) onFitToWindowChange?.(false);
 
     const el = wrapRef.current;
@@ -829,7 +796,7 @@ export default function GraphView({
         ev.clientX - canvasDrag.current.startX,
         ev.clientY - canvasDrag.current.startY
       );
-      // Only unlock Auto-fit on a real background pan, not click jitter
+      // Only unlock Pack/Window on a real background pan, not click jitter
       if (!canvasDrag.current.moved && dist > 10) {
         canvasDrag.current.moved = true;
         releaseCameraLocks();
@@ -946,11 +913,10 @@ export default function GraphView({
 
   useEffect(() => {
     if (!didInitialFit.current) return;
-    if (!autoFit && !fitToWindow && !packToFrame) return;
+    if (!fitToWindow && !packToFrame) return;
     ignoreReleaseUntil.current = performance.now() + 200;
-    const mode = packToFrame ? "pack" : fitToWindow ? "window" : "legible";
-    applyFit(true, mode);
-  }, [inspectorCollapsed, autoFit, fitToWindow, packToFrame, applyFit]);
+    applyFit(true, packToFrame ? "pack" : "window");
+  }, [inspectorCollapsed, fitToWindow, packToFrame, applyFit]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -959,7 +925,7 @@ export default function GraphView({
     let lastW = el.clientWidth;
     let lastH = el.clientHeight;
     const ro = new ResizeObserver(() => {
-      if (!autoFitRef.current && !fitToWindowRef.current && !packToFrameRef.current) return;
+      if (!fitToWindowRef.current && !packToFrameRef.current) return;
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
@@ -967,7 +933,7 @@ export default function GraphView({
       lastH = h;
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (!autoFitRef.current && !fitToWindowRef.current && !packToFrameRef.current) return;
+        if (!fitToWindowRef.current && !packToFrameRef.current) return;
         if (packToFrameRef.current) {
           const z = clampPackZoom(zoomRef.current);
           const packed = computePackedOverrides(targetLayout.nodes, w, h, z, {
@@ -979,7 +945,7 @@ export default function GraphView({
           return;
         }
         ignoreReleaseUntil.current = performance.now() + 150;
-        applyFit(false, autoFitRef.current ? "legible" : "window");
+        applyFit(false, "window");
       }, 60);
     });
     ro.observe(el);
@@ -1262,20 +1228,6 @@ export default function GraphView({
             </button>
             <button
               type="button"
-              className={`gv-tool-btn${autoFit ? " is-active" : ""}`}
-              onClick={() => onAutoFitChange?.(!autoFit)}
-              title="Keep the focus neighborhood readable (min zoom). Pan/zoom turns this off."
-              aria-pressed={autoFit}
-              aria-label="Auto-fit"
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.4" />
-                <path d="M8 2.5v2M8 11.5v2M2.5 8h2M11.5 8h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-              </svg>
-              <span>Auto-fit</span>
-            </button>
-            <button
-              type="button"
               className={`gv-tool-btn${fitToWindow ? " is-active" : ""}`}
               onClick={() => onFitToWindowChange?.(!fitToWindow)}
               title="Zoom so the entire visible graph fits in the window"
@@ -1295,8 +1247,7 @@ export default function GraphView({
                 if (fitToWindow) onFitToWindowChange?.(false);
                 onResetOverrides?.();
                 ignoreReleaseUntil.current = performance.now() + 220;
-                if (!autoFit) onAutoFitChange?.(true);
-                else applyFit(true, "legible");
+                applyFit(true, "legible");
               }}
               title="Clear packed/dragged positions and restore layout"
               aria-label="Reset"
