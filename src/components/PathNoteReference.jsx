@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchNoteHistory } from "../api";
 import { pathNoteKey } from "../notes";
+import MarkdownBody from "./MarkdownBody";
 
 const FRONT_KEY = "codebase-graph-note-front";
 
@@ -173,7 +174,7 @@ export default function PathNoteReference({ path = "", pathNote = null, onOpenNo
 
         {loading && !selected?.body ? <p className="muted">Loading note history…</p> : null}
         {selected?.body ? (
-          <div className="note-reference-body">{selected.body}</div>
+          <MarkdownBody source={selected.body} className="note-reference-body" />
         ) : null}
       </div>
     </details>

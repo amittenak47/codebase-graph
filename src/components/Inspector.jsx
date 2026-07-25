@@ -612,7 +612,44 @@ export default function Inspector({
                 >
                   {pathParent ? (
                     <span className="detail-path-prefix">{pathParent}</span>
-                  ) : null}<span className="detail-name-text">{displayName}</span>
+                  ) : null}
+                  <span className="detail-name-anchor">
+                    <span className="detail-name-text">{displayName}</span>
+                    <div className="detail-meta-tip" role="tooltip">
+                      <div className="detail-meta-grid">
+                        <span className="detail-meta-key">Type</span>
+                        <span className="detail-meta-val">{kind}</span>
+                        {counts && (
+                          <>
+                            <span className="detail-meta-key">Children</span>
+                            <span className="detail-meta-val">{counts.total}</span>
+                            <span className="detail-meta-key">Dirs</span>
+                            <span className="detail-meta-val">{counts.dirs}</span>
+                            <span className="detail-meta-key">Files</span>
+                            <span className="detail-meta-val">{counts.files}</span>
+                          </>
+                        )}
+                        {isDirty && (
+                          <>
+                            <span className="detail-meta-key">Diff</span>
+                            <span className="detail-meta-val is-warn">unsaved</span>
+                          </>
+                        )}
+                        {pathNote && (
+                          <>
+                            <span className="detail-meta-key">Note</span>
+                            <span className="detail-meta-val">yes</span>
+                          </>
+                        )}
+                        {selections.length > 0 && (
+                          <>
+                            <span className="detail-meta-key">Line notes</span>
+                            <span className="detail-meta-val">{selections.length}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </span>
                 </h3>
                 <button
                   type="button"
@@ -624,40 +661,6 @@ export default function Inspector({
                 >
                   <IconBookmark filled={isBookmarked} />
                 </button>
-              </div>
-              <div className="detail-meta-tip" role="tooltip">
-                <div className="detail-meta-grid">
-                  <span className="detail-meta-key">Type</span>
-                  <span className="detail-meta-val">{kind}</span>
-                  {counts && (
-                    <>
-                      <span className="detail-meta-key">Children</span>
-                      <span className="detail-meta-val">{counts.total}</span>
-                      <span className="detail-meta-key">Dirs</span>
-                      <span className="detail-meta-val">{counts.dirs}</span>
-                      <span className="detail-meta-key">Files</span>
-                      <span className="detail-meta-val">{counts.files}</span>
-                    </>
-                  )}
-                  {isDirty && (
-                    <>
-                      <span className="detail-meta-key">Diff</span>
-                      <span className="detail-meta-val is-warn">unsaved</span>
-                    </>
-                  )}
-                  {pathNote && (
-                    <>
-                      <span className="detail-meta-key">Note</span>
-                      <span className="detail-meta-val">yes</span>
-                    </>
-                  )}
-                  {selections.length > 0 && (
-                    <>
-                      <span className="detail-meta-key">Line notes</span>
-                      <span className="detail-meta-val">{selections.length}</span>
-                    </>
-                  )}
-                </div>
               </div>
             </div>
             <div className="ide-header-actions">

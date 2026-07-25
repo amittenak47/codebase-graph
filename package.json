@@ -8,7 +8,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "generate": "python generate.py",
-    "serve": "python server.py"
+    "serve": "python server.py",
+    "stop": "python scripts/stop_servers.py",
+    "stop:api": "python scripts/stop_servers.py --api",
+    "stop:ui": "python scripts/stop_servers.py --ui",
+    "dev:clean": "python scripts/stop_servers.py && vite",
+    "serve:clean": "python scripts/stop_servers.py --api && python server.py"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

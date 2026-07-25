@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import subprocess
 import sys
 import urllib.error
@@ -748,19 +749,106 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def _free_listen_port(port: int) -> int:
+    """Stop anything already listening on `port`. Returns how many PIDs we tried to kill."""
+    before = _pids_on_port(port)
+    if not before:
+        return 0
+    for pid in before:
+        _kill_pid(pid)
+    return len(before)
+
+
+def _pids_on_port(port: int) -> set[int]:
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(["netstat", "-ano"], text=True, errors="replace")
+        except (OSError, subprocess.CalledProcessError):
+            return set()
+        needle = f":{port}"
+        pids: set[int] = set()
+        for line in out.splitlines():
+            if "LISTENING" not in line.upper() or needle not in line:
+                continue
+            parts = line.split()
+            addr = next((p for p in parts if needle in p), "")
+            if not (addr.endswith(needle) or addr.rstrip("]").endswith(needle)):
+                continue
+            try:
+                pids.add(int(parts[-1]))
+            except (ValueError, IndexError):
+                continue
+        return {p for p in pids if p > 0}
+    pids: set[int] = set()
+    try:
+        out = subprocess.check_output(
+            ["lsof", f"-tiTCP:{port}", "-sTCP:LISTEN"],
+            text=True,
+            errors="replace",
+            stderr=subprocess.DEVNULL,
+        )
+        for tok in out.split():
+            try:
+                pids.add(int(tok))
+            except ValueError:
+                continue
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return pids
+
+
+def _kill_pid(pid: int) -> None:
+    if pid <= 0 or pid == os.getpid():
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                check=False,
+                capture_output=True,
+            )
+        else:
+            os.kill(pid, 15)
+    except OSError:
+        pass
+
+
 def main() -> int:
     global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--root", type=Path, default=None, help="Override scanned repo root")
+    parser.add_argument(
+        "--replace",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Kill any existing listener on --port before binding (default: on)",
+    )
     args = parser.parse_args()
     if args.root:
         ROOT = args.root.resolve()
     else:
         ROOT = load_root()
 
-    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    if args.replace:
+        freed = _free_listen_port(args.port)
+        if freed:
+            print(f"Replaced {freed} existing listener(s) on port {args.port}")
+
+    class ExclusiveHTTPServer(ThreadingHTTPServer):
+        # Windows SO_REUSEADDR otherwise lets multiple servers "listen" on the same port.
+        allow_reuse_address = False
+
+    try:
+        httpd = ExclusiveHTTPServer((args.host, args.port), Handler)
+    except OSError as exc:
+        print(
+            f"error: cannot bind {args.host}:{args.port} — {exc}\n"
+            f"  Tip: python scripts/stop_servers.py --api   # or: npm run stop",
+            file=sys.stderr,
+        )
+        return 1
     print(f"Codebase Graph server on http://{args.host}:{args.port}")
     print(f"Repo root: {ROOT}")
     print(f"Notes: {NOTES_PATH}")
@@ -770,6 +858,8 @@ def main() -> int:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nbye")
+    finally:
+        httpd.server_close()
     return 0
 
 

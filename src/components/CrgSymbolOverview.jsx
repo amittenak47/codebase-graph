@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchCrgSymbols, fetchCrgTrace } from "../api";
+import CodeSnippet from "./CodeSnippet";
 
 const KIND_LABEL = {
   Function: "fn",
@@ -184,7 +185,7 @@ export default function CrgSymbolOverview({
           {payload?.resolved_path && payload.resolved_path !== path
             ? ` · via ${payload.resolved_path}`
             : ""}
-          {" · CRG"}
+          {" · CRG (not Serena)"}
         </span>
       </div>
 
@@ -235,15 +236,14 @@ export default function CrgSymbolOverview({
                 </div>
                 {open && (
                   <div className="outline-body">
-                    {e.doc ? (
-                      <div className="outline-doc">
-                        <p className="section-label">Comments</p>
-                        <pre>{e.doc}</pre>
-                      </div>
-                    ) : null}
                     <div className="outline-code">
-                      <p className="section-label">Code</p>
-                      <pre>{e.code || e.signature || "(empty)"}</pre>
+                      <p className="section-label">
+                        Code <span className="muted">· CRG snippet · comments included</span>
+                      </p>
+                      <CodeSnippet
+                        code={e.snippet || [e.doc, e.code].filter(Boolean).join("\n") || e.signature || ""}
+                        path={path}
+                      />
                     </div>
                     <div className="btn-row outline-item-actions">
                       <button

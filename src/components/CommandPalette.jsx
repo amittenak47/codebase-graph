@@ -23,6 +23,8 @@ export default function CommandPalette({
   const [symbolError, setSymbolError] = useState("");
   const [searchMode, setSearchMode] = useState("");
   const inputRef = useRef(null);
+  /** Cache FTS vs semantic results separately so tab switches don't wipe work. */
+  const searchCacheRef = useRef({ symbols: new Map(), semantic: new Map() });
 
   useEffect(() => {
     if (!open) return;
@@ -32,6 +34,7 @@ export default function CommandPalette({
     setSymbolHits([]);
     setSymbolError("");
     setSearchMode("");
+    searchCacheRef.current = { symbols: new Map(), semantic: new Map() };
     const t = setTimeout(() => inputRef.current?.focus(), 20);
     return () => clearTimeout(t);
   }, [open]);
@@ -62,17 +65,33 @@ export default function CommandPalette({
       scope === "semantic" ||
       (scope === "all" && q.length >= 2);
     if (!wantSymbols || q.length < 2) {
-      setSymbolHits([]);
-      setSymbolError("");
-      setSearchMode("");
+      // Keep cache; only clear the visible list when symbols aren't shown.
+      if (scope === "paths" || scope === "commands" || q.length < 2) {
+        setSymbolHits([]);
+        setSymbolError("");
+        setSearchMode("");
+        setSymbolLoading(false);
+      }
+      return undefined;
+    }
+
+    const route = scope === "semantic" ? "semantic" : "symbols";
+    const cache = searchCacheRef.current[route];
+    const cached = cache.get(q);
+    if (cached) {
+      setSymbolHits(cached.hits);
+      setSearchMode(cached.mode);
+      setSymbolError(cached.error);
       setSymbolLoading(false);
       return undefined;
     }
+
     let cancelled = false;
     setSymbolLoading(true);
+    // Don't wipe previous route's hits until this request finishes — avoids flash.
     const t = setTimeout(() => {
       const ui = loadUiSettings();
-      const useSemanticRoute = scope === "semantic";
+      const useSemanticRoute = route === "semantic";
       const req = useSemanticRoute
         ? fetchSemanticSearch(q, {
             backend: ui.semanticBackend || "crg",
@@ -83,15 +102,26 @@ export default function CommandPalette({
       req
         .then((res) => {
           if (cancelled) return;
-          setSymbolHits(res.results || []);
-          setSearchMode(res.search_mode || res.backend || "fts");
-          setSymbolError(res.ok === false ? res.error || "Search failed" : "");
+          const hits = res.results || [];
+          const mode = res.search_mode || res.backend || "fts";
+          const err = res.ok === false ? res.error || "Search failed" : "";
+          cache.set(q, { hits, mode, error: err });
+          // Cap cache size per route
+          if (cache.size > 24) {
+            const first = cache.keys().next().value;
+            cache.delete(first);
+          }
+          setSymbolHits(hits);
+          setSearchMode(mode);
+          setSymbolError(err);
         })
         .catch((err) => {
           if (cancelled) return;
+          const message = err.message || String(err);
+          cache.set(q, { hits: [], mode: "", error: message });
           setSymbolHits([]);
           setSearchMode("");
-          setSymbolError(err.message || String(err));
+          setSymbolError(message);
         })
         .finally(() => {
           if (!cancelled) setSymbolLoading(false);
@@ -111,11 +141,11 @@ export default function CommandPalette({
     if (scope === "all" || scope === "symbols" || scope === "semantic") {
       if (symbolLoading && query.trim().length >= 2) {
         out.push({
-          type: "hint",
+          type: "loading",
           item: {
             label:
               scope === "semantic"
-                ? "Semantic search…"
+                ? "Searching semantically…"
                 : "Searching symbols…",
           },
         });
@@ -145,7 +175,7 @@ export default function CommandPalette({
       for (const c of commandHits) out.push({ type: "command", item: c });
     }
     return out;
-  }, [scope, pathHits, commandHits, symbolHits, symbolLoading, symbolError, query, searchMode]);
+  }, [scope, pathHits, commandHits, symbolHits, symbolLoading, symbolError, query]);
 
   useEffect(() => {
     setIndex(0);
@@ -154,7 +184,7 @@ export default function CommandPalette({
   if (!open) return null;
 
   function activate(row, { openWorkspace = false } = {}) {
-    if (!row || row.type === "hint") return;
+    if (!row || row.type === "hint" || row.type === "loading") return;
     if (row.type === "path") {
       if (openWorkspace && row.item.kind === "file") onOpenFile?.(row.item.path);
       else onRevealPath?.(row.item);
@@ -171,6 +201,19 @@ export default function CommandPalette({
       onClose?.();
     }
   }
+
+  const resultCountLabel = symbolLoading
+    ? "Searching…"
+    : `${rows.filter((r) => r.type !== "hint" && r.type !== "loading").length} results`;
+
+  const searchModeLabel =
+    searchMode === "hybrid"
+      ? "hybrid (FTS + embeddings)"
+      : searchMode === "fts"
+        ? "FTS (text index)"
+        : searchMode === "embed" || searchMode === "embeddings"
+          ? "embeddings"
+          : searchMode;
 
   return (
     <div className="cg-palette-backdrop" onMouseDown={() => onClose?.()}>
@@ -213,7 +256,10 @@ export default function CommandPalette({
             autoComplete="off"
             spellCheck={false}
           />
-          <span className="cg-palette-count">{rows.length} results</span>
+          <span className={`cg-palette-count${symbolLoading ? " is-loading" : ""}`}>
+            {symbolLoading ? <span className="cg-palette-spinner" aria-hidden="true" /> : null}
+            {resultCountLabel}
+          </span>
         </div>
 
         <div className="cg-palette-scopes" role="tablist">
@@ -237,15 +283,18 @@ export default function CommandPalette({
           ))}
         </div>
 
-        <ul className="cg-palette-list">
+        <ul className="cg-palette-list" aria-busy={symbolLoading || undefined}>
           {rows.map((row, i) => (
             <li key={`${row.type}-${row.item?.id || row.item?.path || row.item?.label || i}-${i}`}>
               <button
                 type="button"
-                className={`cg-palette-row${i === index ? " is-active" : ""}`}
+                className={`cg-palette-row${i === index ? " is-active" : ""}${
+                  row.type === "loading" ? " is-loading" : ""
+                }`}
                 onMouseEnter={() => setIndex(i)}
                 onClick={() => activate(row)}
                 onDoubleClick={() => activate(row, { openWorkspace: true })}
+                disabled={row.type === "loading" || row.type === "hint"}
               >
                 {row.type === "path" ? (
                   <>
@@ -255,10 +304,7 @@ export default function CommandPalette({
                   </>
                 ) : row.type === "symbol" ? (
                   <>
-                    <span className="cg-palette-kind">
-                      {row.item.kind}
-                      {scope === "semantic" && searchMode ? ` · ${searchMode}` : ""}
-                    </span>
+                    <span className="cg-palette-kind">{row.item.kind}</span>
                     <span className="cg-palette-title">{row.item.name || row.item.qualified_name}</span>
                     <span className="cg-palette-sub">
                       {row.item.path}
@@ -271,6 +317,18 @@ export default function CommandPalette({
                     <span className="cg-palette-title">{row.item.label}</span>
                     {row.item.hint ? <span className="cg-palette-sub">{row.item.hint}</span> : null}
                   </>
+                ) : row.type === "loading" ? (
+                  <>
+                    <span className="cg-palette-kind" aria-hidden="true">
+                      <span className="cg-palette-spinner" />
+                    </span>
+                    <span className="cg-palette-title cg-palette-loading-label">{row.item.label}</span>
+                    <span className="cg-palette-sub">
+                      {scope === "semantic"
+                        ? "CRG embed / FTS can take a few seconds on large repos"
+                        : "CRG symbol index"}
+                    </span>
+                  </>
                 ) : (
                   <span className="cg-palette-sub">{row.item.label}</span>
                 )}
@@ -281,7 +339,9 @@ export default function CommandPalette({
 
         <p className="cg-palette-footer">
           Enter reveal · Shift+Enter open file · Esc close
-          {searchMode ? ` · Search mode: ${searchMode}` : " · Symbols via CRG · Semantic via Settings backend"}
+          {searchModeLabel
+            ? ` · Mode: ${searchModeLabel}`
+            : " · Symbols via CRG · Semantic via Settings backend"}
         </p>
       </div>
     </div>

@@ -3,14 +3,22 @@
 ## Start
 
 ```bash
-python generate.py --root /path/to/repo   # writes data.json
-python server.py                          # http://127.0.0.1:8765
-npm run dev                               # or: npm run build, then use :8765
+python generate.py --root /path/to/repo   # once (writes data.json + root_path)
+python server.py                          # http://127.0.0.1:8765 — reuses root from data.json
+npm run dev                               # http://localhost:5173
 ```
 
-Open the UI → **Settings (gear)** → **Structural (CRG)** → **Build** (first time). Later use **Update** after code changes. Optional **Embed** enables CRG vector search.
+Open the UI at **http://localhost:5173/**. Repo root comes from `data.json` after generate — you do **not** pass `--root` to `server.py` each time.
 
-Repo root comes from `generate.py`, not Settings. Backend details: [`MULTI_BACKEND.md`](MULTI_BACKEND.md).
+If the UI shows empty / proxy errors, you likely have duplicate servers. Clean both API (:8765) and Vite (:5173):
+
+```bash
+npm run stop          # kill both
+python server.py      # replaces any leftover API listener by default
+npm run dev
+```
+
+Or one-shot: `npm run serve:clean` / `npm run dev:clean`.
 
 ## Graph
 
@@ -35,9 +43,21 @@ Hide nodes from the inspector; unhide from the toolbar.
 
 ## Search
 
-- **Command Palette** — files, symbols, semantic hits.
-- **Semantic** — CRG FTS (default) or embeddings after **Embed**; or **claude-context** if that backend + sidecar are configured.
-- **Serena refine** (optional) — tighten hit line ranges; start `node scripts/serena_sidecar.mjs`, enable in Settings.
+- **Command Palette** (`Ctrl/Cmd+K` or the magnifying glass) — tabs:
+  - **Paths** — filesystem names from `data.json` (instant).
+  - **Symbols** — CRG symbol FTS (needs Build).
+  - **Semantic** — meaning search via Settings backend (CRG Embed and/or FTS → often **hybrid**; or claude-context). Not Paths.
+  - **Commands** — app actions.
+  - **All** — mix of the above.
+- Results for **Symbols** and **Semantic** are cached while the palette stays open, so switching tabs for the same query does not re-fetch.
+- **Hybrid** — CRG combined full-text + vector embeddings (after **Embed**). Shown in the palette footer as the search mode.
+- **Serena** — optional refine of hit line ranges after Semantic/Retrieve; does **not** discover or list results by itself. Start `node scripts/serena_sidecar.mjs` and enable refine in Settings.
+- Semantic queries can take a few seconds on large repos; the palette shows a spinner while waiting.
+
+## Notes
+
+- Path and selection note bodies are **Markdown** (GFM). Use Preview in the Notes tab; Overview renders Markdown too.
+- **Delete** removes the current note (history keeps a copy). History **×** removes only that revision. **⧉** duplicates a revision and saves it as the current note.
 
 ## Notifications
 

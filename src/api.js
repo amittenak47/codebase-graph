@@ -50,10 +50,21 @@ export async function deleteNoteRevision(id) {
   const r = await fetch("/api/notes/history/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id }),
+    body: JSON.stringify({ id: Number(id) }),
   });
   const payload = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(payload.error || `Delete note revision failed (${r.status})`);
+  if (!r.ok) {
+    const msg = payload.error || `Delete note revision failed (${r.status})`;
+    // Old server processes without this route return plain "not found".
+    if (r.status === 404 && /^(not found|revision not found)$/i.test(String(msg).trim())) {
+      throw new Error(
+        msg === "revision not found"
+          ? "Revision already gone — refresh History"
+          : "History delete API missing — restart python server.py"
+      );
+    }
+    throw new Error(msg);
+  }
   return payload;
 }
 

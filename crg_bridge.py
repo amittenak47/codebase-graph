@@ -561,7 +561,7 @@ def _extract_comment_and_body(lines: list[str], start: int, end: int) -> tuple[s
     start = min(start, n) if n else 1
     end = min(end, n) if n else 1
 
-    # Walk up for comments / docstrings / blank separators
+    # Walk up for comments / docstrings / attrs / blank separators
     comment_lines: list[str] = []
     i = start - 2  # 0-based index above start
     while i >= 0:
@@ -572,6 +572,7 @@ def _extract_comment_and_body(lines: list[str], start: int, end: int) -> tuple[s
                 break
             i -= 1
             continue
+        is_attr = stripped.startswith("#[") or stripped.startswith("#![")
         is_cmt = (
             stripped.startswith("//")
             or stripped.startswith("#")
@@ -582,7 +583,8 @@ def _extract_comment_and_body(lines: list[str], start: int, end: int) -> tuple[s
             or stripped.startswith("///")
             or stripped.startswith("//!")
         )
-        if is_cmt or (comment_lines and stripped.endswith(('"""', "'''", "*/"))):
+        # Keep rust/python attrs glued to the symbol so doc comments above them stay attached
+        if is_attr or is_cmt or (comment_lines and stripped.endswith(('"""', "'''", "*/"))):
             comment_lines.append(raw.rstrip("\n"))
             i -= 1
             continue
@@ -596,7 +598,9 @@ def _extract_comment_and_body(lines: list[str], start: int, end: int) -> tuple[s
     # Soft-cap huge bodies for Overview cards
     if len(body) > 160:
         body = body[:160] + [f"… [{end - start + 1 - 160} more lines]"]
-    return "\n".join(comment_lines).strip(), "\n".join(body)
+    doc = "\n".join(comment_lines).strip()
+    code = "\n".join(body)
+    return doc, code
 
 
 def blocks_for_file(repo: Path, rel_path: str, *, max_blocks: int = 80) -> dict[str, Any]:
@@ -618,11 +622,13 @@ def blocks_for_file(repo: Path, rel_path: str, *, max_blocks: int = 80) -> dict[
     blocks = []
     for sym in meta.get("symbols") or []:
         doc, code = _extract_comment_and_body(lines, int(sym["line_start"]), int(sym["line_end"]))
+        snippet = "\n".join(p for p in (doc, code) if p)
         blocks.append(
             {
                 **sym,
                 "doc": doc,
                 "code": code,
+                "snippet": snippet or code or sym.get("signature") or "",
                 "startLine": sym["line_start"],
                 "endLine": sym["line_end"],
             }

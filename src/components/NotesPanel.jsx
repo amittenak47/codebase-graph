@@ -7,6 +7,7 @@ import {
   pathNoteKey,
   selectionNoteKey,
 } from "../notes";
+import MarkdownBody from "./MarkdownBody";
 
 function formatTs(ts) {
   if (!ts) return "";
@@ -29,6 +30,7 @@ function previewBody(text, max = 120) {
 /**
  * Path + selection notes editor. Shared by Inspector Notes tab and workspace Assistant pane.
  * Current note stays in notes.json; each save appends a revision to notes.db.
+ * Bodies are Markdown (GFM); edit as text, preview renders as Markdown.
  */
 export default function NotesPanel({
   path = "",
@@ -50,6 +52,9 @@ export default function NotesPanel({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [expandedId, setExpandedId] = useState(null);
+  const [showPreview, setShowPreview] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState(null);
+  const [pendingDeletePath, setPendingDeletePath] = useState(false);
   const dirtyRef = useRef(false);
   const key = pathNoteKey(path);
 
@@ -63,13 +68,14 @@ export default function NotesPanel({
     [path, kind, displayName, rootName]
   );
   const filePath = kind === "file" ? path : null;
+  const hasCurrentNote = Boolean(pathNote) || Boolean(title.trim() || body.trim());
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
     setHistoryError("");
     try {
       const rows = await fetchNoteHistory(key, 40);
-      setHistory(rows);
+      setHistory(Array.isArray(rows) ? rows : []);
     } catch (err) {
       setHistory([]);
       setHistoryError(err.message || String(err));
@@ -78,8 +84,6 @@ export default function NotesPanel({
     }
   }, [key]);
 
-  // Load fields when navigating to a different path (not on every notes write — that
-  // was wiping the "Saved" status and racing local edits).
   useEffect(() => {
     dirtyRef.current = false;
     const n = notes[key] || {};
@@ -87,6 +91,9 @@ export default function NotesPanel({
     setBody(n.body || "");
     setNoteStatus("");
     setExpandedId(null);
+    setShowPreview(false);
+    setPendingDeleteId(null);
+    setPendingDeletePath(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only reset on path key change
   }, [key]);
 
@@ -94,7 +101,6 @@ export default function NotesPanel({
     loadHistory();
   }, [loadHistory]);
 
-  // If notes for this path change externally while the field isn't dirty, sync in.
   useEffect(() => {
     if (dirtyRef.current) return;
     const n = notes[key] || {};
@@ -117,6 +123,32 @@ export default function NotesPanel({
       await persistNotes(next);
       dirtyRef.current = false;
       setNoteStatus("Saved — added to history");
+      await loadHistory();
+    } catch (err) {
+      setNoteStatus(err.message || String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeletePathNote() {
+    if (!hasCurrentNote) return;
+    if (!pendingDeletePath) {
+      setPendingDeletePath(true);
+      setNoteStatus("Confirm delete — current note (history keeps a copy)");
+      return;
+    }
+    setPendingDeletePath(false);
+    const next = { ...notes };
+    delete next[key];
+    setSaving(true);
+    setNoteStatus("Deleting…");
+    try {
+      await persistNotes(next);
+      dirtyRef.current = false;
+      setTitle("");
+      setBody("");
+      setNoteStatus("Deleted — previous version kept in history");
       await loadHistory();
     } catch (err) {
       setNoteStatus(err.message || String(err));
@@ -162,6 +194,8 @@ export default function NotesPanel({
     try {
       await persistNotes(next);
       setNoteStatus("Deleted — previous version kept in history");
+      setSelTitle("");
+      setSelBody("");
       await loadHistory();
     } catch (err) {
       setNoteStatus(err.message || String(err));
@@ -189,37 +223,65 @@ export default function NotesPanel({
     }
   }
 
-  function loadIntoEditor(rev, { duplicate = false } = {}) {
+  async function handleDuplicate(rev) {
+    const note = rev?.note || {};
+    const baseTitle = (note.title || rev.title || "").trim();
+    const nextTitle = baseTitle.endsWith(" (copy)")
+      ? baseTitle
+      : `${baseTitle || placeholders.title} (copy)`;
+    const nextBody = note.body || rev.body || "";
+    dirtyRef.current = true;
+    setTitle(nextTitle);
+    setBody(nextBody);
+    setExpandedId(rev.id);
+    setShowPreview(false);
+    setSaving(true);
+    setNoteStatus("Duplicating…");
+    try {
+      const next = {
+        ...notes,
+        [key]: { title: nextTitle || "Note", body: nextBody },
+      };
+      await persistNotes(next);
+      dirtyRef.current = false;
+      setNoteStatus("Duplicated and saved — new history entry");
+      await loadHistory();
+    } catch (err) {
+      setNoteStatus(err.message || String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function loadIntoEditor(rev) {
     const note = rev?.note || {};
     const baseTitle = (note.title || rev.title || "").trim();
     dirtyRef.current = true;
-    setTitle(
-      duplicate
-        ? baseTitle.endsWith(" (copy)")
-          ? baseTitle
-          : `${baseTitle || placeholders.title} (copy)`
-        : baseTitle
-    );
+    setTitle(baseTitle);
     setBody(note.body || rev.body || "");
     setExpandedId(rev.id);
-    setNoteStatus(
-      duplicate
-        ? "Duplicated into editor — Save to keep as a new version"
-        : "Loaded into editor — Save to keep as current"
-    );
+    setShowPreview(false);
+    setNoteStatus("Loaded into editor — Save to keep as current");
   }
 
   async function handleRemoveRevision(revId) {
-    if (!window.confirm("Remove this revision from history? The current note is unchanged.")) return;
+    const id = Number(revId);
+    if (!Number.isFinite(id)) {
+      setNoteStatus("Invalid revision id");
+      return;
+    }
+    setPendingDeleteId(null);
     setSaving(true);
     setNoteStatus("Removing…");
+    setHistory((prev) => prev.filter((r) => Number(r.id) !== id));
+    if (expandedId === revId || Number(expandedId) === id) setExpandedId(null);
     try {
-      await deleteNoteRevision(revId);
-      if (expandedId === revId) setExpandedId(null);
+      await deleteNoteRevision(id);
       setNoteStatus("Revision removed from history");
       await loadHistory();
     } catch (err) {
       setNoteStatus(err.message || String(err));
+      await loadHistory();
     } finally {
       setSaving(false);
     }
@@ -229,6 +291,9 @@ export default function NotesPanel({
     <div className="notes-panel">
       <p className="section-label">Path note</p>
       <p className="notes-panel-lede muted">{scopeDescription}</p>
+      <p className="field-hint" style={{ marginTop: 0 }}>
+        Body supports <strong>Markdown</strong> (headings, lists, links, code fences).
+      </p>
       <label className="field">
         <span>Title</span>
         <input
@@ -241,19 +306,33 @@ export default function NotesPanel({
           placeholder={placeholders.title}
         />
       </label>
-      <label className="field">
-        <span>Body</span>
-        <textarea
-          value={body}
-          onChange={(e) => {
-            dirtyRef.current = true;
-            setBody(e.target.value);
-            setNoteStatus("");
-          }}
-          rows={6}
-          placeholder={placeholders.body}
-        />
-      </label>
+      <div className="notes-body-tools">
+        <span className="muted">Body</span>
+        <button
+          type="button"
+          className={`btn btn-ghost btn-sm${showPreview ? " is-active" : ""}`}
+          onClick={() => setShowPreview((v) => !v)}
+        >
+          {showPreview ? "Edit" : "Preview"}
+        </button>
+      </div>
+      {showPreview ? (
+        <MarkdownBody source={body} className="notes-md-preview" />
+      ) : (
+        <label className="field">
+          <span className="sr-only">Body</span>
+          <textarea
+            value={body}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setBody(e.target.value);
+              setNoteStatus("");
+            }}
+            rows={6}
+            placeholder={placeholders.body}
+          />
+        </label>
+      )}
       <div className="btn-row">
         <button
           type="button"
@@ -263,8 +342,34 @@ export default function NotesPanel({
         >
           {saving ? "Saving…" : "Save path note"}
         </button>
+        <button
+          type="button"
+          className={`btn btn-secondary${pendingDeletePath ? " is-confirm-delete" : ""}`}
+          onClick={handleDeletePathNote}
+          disabled={saving || !hasCurrentNote}
+          title={
+            pendingDeletePath
+              ? "Click again to confirm delete"
+              : "Delete current path note (keeps history)"
+          }
+        >
+          {pendingDeletePath ? "Confirm delete" : "Delete"}
+        </button>
+        {pendingDeletePath ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              setPendingDeletePath(false);
+              setNoteStatus("");
+            }}
+            disabled={saving}
+          >
+            Cancel
+          </button>
+        ) : null}
         {noteStatus ? (
-          <span className={`status-msg${/fail|error|invalid/i.test(noteStatus) ? " is-error" : ""}`}>
+          <span className={`status-msg${/fail|error|invalid|404|not found/i.test(noteStatus) ? " is-error" : ""}`}>
             {noteStatus}
           </span>
         ) : null}
@@ -291,7 +396,12 @@ export default function NotesPanel({
             {history.map((rev) => {
               const open = expandedId === rev.id;
               return (
-                <li key={rev.id} className={`notes-history-item${open ? " is-open" : ""}`}>
+                <li
+                  key={rev.id}
+                  className={`notes-history-item${open ? " is-open" : ""}${
+                    pendingDeleteId === rev.id ? " is-pending-delete" : ""
+                  }`}
+                >
                   <div className="notes-history-row">
                     <button
                       type="button"
@@ -308,31 +418,76 @@ export default function NotesPanel({
                       <span className="notes-history-preview">{previewBody(rev.body)}</span>
                     </button>
                     <div className="notes-history-item-actions">
-                      <button
-                        type="button"
-                        className="notes-history-action-btn"
-                        title="Duplicate into editor"
-                        aria-label="Duplicate into editor"
-                        disabled={saving}
-                        onClick={() => loadIntoEditor(rev, { duplicate: true })}
-                      >
-                        ⧉
-                      </button>
-                      <button
-                        type="button"
-                        className="notes-history-action-btn is-danger"
-                        title="Remove from history"
-                        aria-label="Remove from history"
-                        disabled={saving}
-                        onClick={() => handleRemoveRevision(rev.id)}
-                      >
-                        ×
-                      </button>
+                      {pendingDeleteId === rev.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="notes-history-action-btn is-confirm"
+                            title="Confirm remove"
+                            aria-label="Confirm remove from history"
+                            disabled={saving}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleRemoveRevision(rev.id);
+                            }}
+                          >
+                            ✓
+                          </button>
+                          <button
+                            type="button"
+                            className="notes-history-action-btn"
+                            title="Cancel"
+                            aria-label="Cancel remove"
+                            disabled={saving}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setPendingDeleteId(null);
+                            }}
+                          >
+                            ✕
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="notes-history-action-btn"
+                            title="Duplicate and save as current"
+                            aria-label="Duplicate and save as current"
+                            disabled={saving}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setPendingDeleteId(null);
+                              handleDuplicate(rev);
+                            }}
+                          >
+                            ⧉
+                          </button>
+                          <button
+                            type="button"
+                            className="notes-history-action-btn is-danger"
+                            title="Remove from history"
+                            aria-label="Remove from history"
+                            disabled={saving}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setPendingDeletePath(false);
+                              setPendingDeleteId(rev.id);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                   {open ? (
                     <div className="notes-history-detail">
-                      <pre className="notes-history-body">{rev.body || "(empty)"}</pre>
+                      <MarkdownBody source={rev.body || ""} className="notes-history-md" />
                       <div className="btn-row">
                         <button
                           type="button"
@@ -341,6 +496,14 @@ export default function NotesPanel({
                           disabled={saving}
                         >
                           Load into editor
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleDuplicate(rev)}
+                          disabled={saving}
+                        >
+                          Duplicate
                         </button>
                         <button
                           type="button"
@@ -376,7 +539,7 @@ export default function NotesPanel({
                 <input value={selTitle} onChange={(e) => setSelTitle(e.target.value)} />
               </label>
               <label className="field">
-                <span>Body</span>
+                <span>Body (Markdown)</span>
                 <textarea value={selBody} onChange={(e) => setSelBody(e.target.value)} rows={3} />
               </label>
               <div className="btn-row">
@@ -418,20 +581,13 @@ export default function NotesPanel({
                         Delete
                       </button>
                     </div>
-                    {s.body ? <p className="sel-body">{s.body}</p> : null}
+                    {s.body ? <MarkdownBody source={s.body} className="sel-body-md" /> : null}
                   </li>
                 ))}
               </ul>
             </>
           ) : null}
         </>
-      ) : null}
-
-      {pathNote?.body && !title && !body ? (
-        <div className="note-card" style={{ marginTop: 12 }}>
-          <h3>{pathNote.title || "Note"}</h3>
-          <p>{pathNote.body}</p>
-        </div>
       ) : null}
     </div>
   );
