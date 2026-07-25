@@ -22,6 +22,7 @@ import { emptyChats } from "./chats";
 import { loadUiSettings, saveUiSettings } from "./uiSettings";
 import { buildStructuralGraph, toRelPath } from "./structuralGraph";
 import { useCrgJob } from "./useCrgJob";
+import { useDocumentJob } from "./useDocumentJob";
 
 export default function App() {
   const [tree, setTree] = useState(null);
@@ -74,7 +75,9 @@ export default function App() {
   const [notifications, setNotifications] = useState([]);
   const [notifyOpen, setNotifyOpen] = useState(false);
   const crgJob = useCrgJob();
+  const documentJob = useDocumentJob();
   const prevCrgBusyRef = useRef(false);
+  const prevDocBusyRef = useRef(false);
 
   const upsertNotification = useCallback((entry) => {
     const id = entry.id || `n-${Date.now()}`;
@@ -117,6 +120,31 @@ export default function App() {
     }
     prevCrgBusyRef.current = crgJob.busy;
   }, [crgJob.busy, crgJob.job, crgJob.actionMsg, upsertNotification]);
+
+  useEffect(() => {
+    if (documentJob.busy) {
+      upsertNotification({
+        id: "doc-job",
+        kind: "progress",
+        title: "Documenting files",
+        message: documentJob.actionMsg || "Working…",
+        progress: true,
+      });
+    } else if (prevDocBusyRef.current && documentJob.actionMsg) {
+      const isError = /fail|error/i.test(documentJob.actionMsg);
+      upsertNotification({
+        id: "doc-job",
+        kind: isError ? "error" : "success",
+        title: "Document notes",
+        message: documentJob.actionMsg,
+        progress: false,
+      });
+      fetchNotes()
+        .then(setNotes)
+        .catch(() => {});
+    }
+    prevDocBusyRef.current = documentJob.busy;
+  }, [documentJob.busy, documentJob.actionMsg, upsertNotification]);
 
   const dismissNotification = useCallback((id) => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
@@ -863,6 +891,22 @@ export default function App() {
   const paletteCommands = useMemo(
     () => [
       {
+        id: "document-missing",
+        label: "Document missing notes (LLM)",
+        keywords: "document notes llm granite bulk",
+        run: () => {
+          documentJob.runDocument({ mode: "missing" }).catch(() => {});
+        },
+      },
+      {
+        id: "document-all",
+        label: "Document all files (LLM)",
+        keywords: "document notes llm all overwrite",
+        run: () => {
+          documentJob.runDocument({ mode: "all" }).catch(() => {});
+        },
+      },
+      {
         id: "pack",
         label: "Pack graph into frame",
         keywords: "pack fit layout",
@@ -938,7 +982,7 @@ export default function App() {
         run: () => dockGraphToWorkspace(),
       },
     ],
-    [onFocusRoot, dockGraphToWorkspace]
+    [onFocusRoot, dockGraphToWorkspace, documentJob.runDocument]
   );
 
   const focusSegs = segmentsFromPath(focusPath);
@@ -1208,6 +1252,8 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         crgJob={crgJob}
+        documentJob={documentJob}
+        onNotesChange={setNotes}
         onSaved={({ ui }) => {
           if (ui) setUiSettings(ui);
         }}

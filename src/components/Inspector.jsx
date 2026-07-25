@@ -14,6 +14,7 @@ import AiChatPanel from "./AiChatPanel";
 import CrgInsightPanels from "./CrgInsightPanels";
 import CrgSymbolOverview from "./CrgSymbolOverview";
 import FileOutline from "./FileOutline";
+import GitHubKnowledgePanel from "./GitHubKnowledgePanel";
 import OverviewDashboard from "./OverviewDashboard";
 import NotesPanel from "./NotesPanel";
 import PathNoteReference from "./PathNoteReference";
@@ -745,6 +746,16 @@ export default function Inspector({
             <button
               type="button"
               role="tab"
+              aria-selected={tab === "github"}
+              className={`ide-tab${tab === "github" ? " is-active" : ""}`}
+              onClick={() => setTab("github")}
+              title="Imported PRs and issues"
+            >
+              GitHub
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={tab === "ai"}
               className={`ide-tab${tab === "ai" ? " is-active" : ""}`}
               onClick={() => setTab("ai")}
@@ -1036,6 +1047,12 @@ export default function Inspector({
                 selection={selection}
                 onRevealSelection={revealSelection}
               />
+            </div>
+          )}
+
+          {tab === "github" && (
+            <div className="ide-pane">
+              <GitHubKnowledgePanel notes={notes} onNotesChange={onNotesChange} />
             </div>
           )}
 

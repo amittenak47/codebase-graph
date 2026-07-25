@@ -14,9 +14,12 @@ Serves:
   GET      /api/notes/history?key=&limit=
   POST     /api/notes/restore          # { id: revisionId }
   POST     /api/notes/history/delete   # { id: revisionId }
+  POST     /api/notes/document         # bulk LLM document files → path notes
+  GET      /api/notes/document/status
   GET/PUT  /api/chats
   GET      /api/chats/history?path=&thread=&limit=
   POST     /api/chats/restore          # { id: revisionId }
+  POST     /api/chats/import           # cursor | langsmith → threads + trace
   POST     /api/llm/chat
   GET      /api/meta
   GET      /api/crg/status
@@ -30,7 +33,14 @@ Serves:
   GET      /api/crg/search?q=&kind=&limit= # Symbol FTS / semantic (Phase 2)
   GET      /api/crg/trace?symbol=          # Callers/callees (Phase 3)
   POST     /api/crg/embed                  # Vector embeddings for semantic search
-  GET/PUT  /api/backends                   # claude-context + Serena + CodeGraph config
+  GET      /api/github/status
+  POST     /api/github/sync
+  GET      /api/github/branches
+  GET      /api/github/diff?ref=&base=
+  GET/POST /api/snapshots
+  GET      /api/snapshots/compare?a=&b=
+  POST     /api/snapshots/delete
+  GET/PUT  /api/backends                   # claude-context + Serena + CodeGraph + document/github/langsmith
   GET      /api/claude-context/status
   POST     /api/claude-context/index
   GET      /api/serena/status
@@ -54,10 +64,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 import backends_config
+import chat_import
 import claude_context_bridge
 import crg_bridge
+import document_notes
+import github_notes
 import notes_store
 import serena_bridge
+import snapshots_store
 
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 2_000_000
@@ -276,6 +290,34 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             return json_response(self, 200, {"key": key, "history": history})
+
+        if parsed.path == "/api/notes/document/status":
+            return json_response(self, 200, {"job": document_notes.job_snapshot()})
+
+        if parsed.path == "/api/github/status":
+            return json_response(self, 200, github_notes.status(ROOT))
+
+        if parsed.path == "/api/github/branches":
+            return json_response(self, 200, github_notes.list_branches(ROOT))
+
+        if parsed.path == "/api/github/diff":
+            qs = parse_qs(parsed.query)
+            ref = unquote((qs.get("ref") or [""])[0])
+            base = unquote((qs.get("base") or ["HEAD"])[0]) or "HEAD"
+            if not ref:
+                return json_response(self, 400, {"error": "ref required"})
+            return json_response(self, 200, github_notes.diff_branch(ROOT, ref, base=base))
+
+        if parsed.path == "/api/snapshots":
+            return json_response(self, 200, snapshots_store.list_snapshots())
+
+        if parsed.path == "/api/snapshots/compare":
+            qs = parse_qs(parsed.query)
+            a = unquote((qs.get("a") or [""])[0])
+            b = unquote((qs.get("b") or [""])[0])
+            if not a or not b:
+                return json_response(self, 400, {"error": "a and b snapshot ids required"})
+            return json_response(self, 200, snapshots_store.compare(a, b))
 
         if parsed.path == "/api/chats":
             if CHATS_PATH.is_file():
@@ -577,6 +619,103 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
 
+        if parsed.path == "/api/notes/document":
+            mode = str(payload.get("mode") or "missing")
+            paths = payload.get("paths")
+            if paths is not None and not isinstance(paths, list):
+                return json_response(self, 400, {"error": "paths must be an array"})
+            llm = payload.get("llm") if isinstance(payload.get("llm"), dict) else {}
+            # Prefer client LLM settings; fill model from backends.document if empty
+            doc_cfg = backends_config.load_backends().get("document") or {}
+            if doc_cfg.get("generator_model") and not llm.get("model"):
+                llm = {**llm, "model": doc_cfg["generator_model"]}
+            try:
+                result = document_notes.start_document_job(
+                    ROOT,
+                    mode=mode,
+                    paths=[str(p) for p in paths] if paths else None,
+                    llm_settings=llm,
+                    llm_chat=proxy_llm_chat,
+                )
+            except ValueError as exc:
+                return json_response(self, 400, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            status = 200 if result.get("ok") else 409
+            return json_response(self, status, result)
+
+        if parsed.path == "/api/github/sync":
+            types = payload.get("types")
+            if types is not None and not isinstance(types, list):
+                return json_response(self, 400, {"error": "types must be an array"})
+            state = str(payload.get("state") or "all")
+            try:
+                limit = int(payload.get("limit") or 30)
+            except (TypeError, ValueError):
+                limit = 30
+            try:
+                result = github_notes.sync(
+                    ROOT,
+                    types=[str(t) for t in types] if types else None,
+                    state=state,
+                    limit=limit,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 502, result)
+
+        if parsed.path == "/api/chats/import":
+            source = str(payload.get("source") or "").strip().lower()
+            path_key = payload.get("path")
+            if path_key is None:
+                path_key = ""
+            path_key = str(path_key)
+            try:
+                limit = int(payload.get("limit") or 20)
+            except (TypeError, ValueError):
+                limit = 20
+            try:
+                if source == "cursor":
+                    result = chat_import.import_cursor(
+                        transcripts_dir=payload.get("transcriptsDir") or payload.get("transcripts_dir"),
+                        limit=limit,
+                        path=path_key,
+                    )
+                elif source == "langsmith":
+                    ls = backends_config.load_backends().get("langsmith") or {}
+                    api_key = payload.get("apiKey") or payload.get("api_key") or ls.get("api_key")
+                    project = payload.get("project") or ls.get("project")
+                    result = chat_import.import_langsmith(
+                        api_key=api_key if isinstance(api_key, str) else None,
+                        project=project if isinstance(project, str) else None,
+                        limit=limit,
+                        path=path_key,
+                    )
+                else:
+                    return json_response(self, 400, {"error": "source must be cursor or langsmith"})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 502, result)
+
+        if parsed.path == "/api/snapshots":
+            name = str(payload.get("name") or "").strip() or "Snapshot"
+            crg_st = None
+            try:
+                crg_st = crg_bridge.status(ROOT)
+            except Exception:  # noqa: BLE001
+                crg_st = None
+            try:
+                result = snapshots_store.create_snapshot(name, root=ROOT, crg_status=crg_st)
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 400, result)
+
+        if parsed.path == "/api/snapshots/delete":
+            sid = str(payload.get("id") or "").strip()
+            if not sid:
+                return json_response(self, 400, {"error": "id required"})
+            return json_response(self, 200, snapshots_store.delete_snapshot(sid))
+
         if parsed.path == "/api/notes/restore":
             rev_id = payload.get("id")
             try:
@@ -599,6 +738,12 @@ class Handler(BaseHTTPRequestHandler):
             }
             if isinstance(note.get("selection"), dict):
                 restored["selection"] = note["selection"]
+            if isinstance(note.get("meta"), dict):
+                restored["meta"] = note["meta"]
+            if isinstance(note.get("github"), dict):
+                restored["github"] = note["github"]
+            if note.get("kind"):
+                restored["kind"] = note["kind"]
             notes[key] = restored
             try:
                 revisions = notes_store.save_notes_with_history(

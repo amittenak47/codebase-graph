@@ -116,7 +116,14 @@ export default function NotesPanel({
   async function handleSavePathNote() {
     const next = { ...notes };
     if (!title.trim() && !body.trim()) delete next[key];
-    else next[key] = { title: title.trim() || displayName || path || "Note", body };
+    else {
+      const prev = notes[key] || {};
+      next[key] = {
+        ...prev,
+        title: title.trim() || displayName || path || "Note",
+        body,
+      };
+    }
     setSaving(true);
     setNoteStatus("Saving…");
     try {
@@ -291,6 +298,12 @@ export default function NotesPanel({
     <div className="notes-panel">
       <p className="section-label">Path note</p>
       <p className="notes-panel-lede muted">{scopeDescription}</p>
+      {(pathNote?.meta?.source || notes[key]?.meta?.source) === "llm-document" ? (
+        <p className="notes-source-badge" title={notes[key]?.meta?.model || ""}>
+          Auto-documented
+          {notes[key]?.meta?.guardian === "pass" ? " · Guardian pass" : ""}
+        </p>
+      ) : null}
       <p className="field-hint" style={{ marginTop: 0 }}>
         Body supports <strong>Markdown</strong> (headings, lists, links, code fences).
       </p>

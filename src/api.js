@@ -296,3 +296,102 @@ export async function fetchCrgTrace(symbol) {
   if (!r.ok) throw new Error(payload.error || `CRG trace failed (${r.status})`);
   return payload;
 }
+
+export async function startDocumentNotes({ mode = "missing", paths = null, llm = null } = {}) {
+  const r = await fetch("/api/notes/document", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode, paths, llm }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Document notes failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchDocumentNotesStatus() {
+  const r = await fetch("/api/notes/document/status");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Document status failed (${r.status})`);
+  return payload.job || payload;
+}
+
+export async function fetchGithubStatus() {
+  const r = await fetch("/api/github/status");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `GitHub status failed (${r.status})`);
+  return payload;
+}
+
+export async function syncGithub({ types = ["pr", "issue"], state = "all", limit = 30 } = {}) {
+  const r = await fetch("/api/github/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ types, state, limit }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `GitHub sync failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchGithubBranches() {
+  const r = await fetch("/api/github/branches");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Branches failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchGithubDiff(ref, base = "HEAD") {
+  const q = new URLSearchParams({ ref: ref || "", base: base || "HEAD" });
+  const r = await fetch(`/api/github/diff?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Diff failed (${r.status})`);
+  return payload;
+}
+
+export async function importChats({ source, path = "", limit = 20, transcriptsDir, apiKey, project } = {}) {
+  const r = await fetch("/api/chats/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source, path, limit, transcriptsDir, apiKey, project }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Chat import failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchSnapshots() {
+  const r = await fetch("/api/snapshots");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Snapshots failed (${r.status})`);
+  return payload.snapshots || [];
+}
+
+export async function createSnapshot(name) {
+  const r = await fetch("/api/snapshots", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Create snapshot failed (${r.status})`);
+  return payload;
+}
+
+export async function compareSnapshots(a, b) {
+  const q = new URLSearchParams({ a: a || "", b: b || "" });
+  const r = await fetch(`/api/snapshots/compare?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Compare failed (${r.status})`);
+  return payload;
+}
+
+export async function deleteSnapshot(id) {
+  const r = await fetch("/api/snapshots/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Delete snapshot failed (${r.status})`);
+  return payload;
+}

@@ -17,7 +17,16 @@ export const MODEL_OPTIONS = {
     "o4-mini",
     "o3-mini",
   ],
-  ollama: ["llama3.2", "llama3.1", "qwen2.5", "mistral", "codellama", "deepseek-coder-v2"],
+  ollama: [
+    "granite4.1:8b-instruct-q4_K_M",
+    "granite-4.1-instruct-q4",
+    "llama3.2",
+    "llama3.1",
+    "qwen2.5",
+    "mistral",
+    "codellama",
+    "deepseek-coder-v2",
+  ],
 };
 
 export function loadLlmSettings() {

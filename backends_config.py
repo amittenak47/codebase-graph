@@ -31,6 +31,21 @@ DEFAULTS: dict[str, Any] = {
         "enabled": False,
         "note": "Alternate structural indexer — not dual-run with CRG.",
     },
+    "document": {
+        "generator_model": "",
+        "guardian_enabled": False,
+        "guardian_model": "",
+        "guardian_url": "",
+        "guardian_provider": "",
+        "guidelines_dir": "",  # or set GRANITE_GUIDELINES_DIR / absolute path to external guidelines/
+    },
+    "github": {
+        "token": "",
+    },
+    "langsmith": {
+        "api_key": "",
+        "project": "",
+    },
 }
 
 
@@ -71,6 +86,14 @@ def public_backends(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     if isinstance(cc.get("milvus_token"), str) and cc["milvus_token"]:
         cc["milvus_token"] = "••••" + cc["milvus_token"][-4:]
     cfg["claude_context"] = cc
+    gh = cfg.get("github") or {}
+    if isinstance(gh.get("token"), str) and gh["token"]:
+        gh["token"] = "••••" + gh["token"][-4:]
+    cfg["github"] = gh
+    ls = cfg.get("langsmith") or {}
+    if isinstance(ls.get("api_key"), str) and ls["api_key"]:
+        ls["api_key"] = "••••" + ls["api_key"][-4:]
+    cfg["langsmith"] = ls
     return cfg
 
 
@@ -92,4 +115,7 @@ def merge_backends_update(incoming: dict[str, Any]) -> dict[str, Any]:
     merge_section("claude_context", ("openai_api_key", "milvus_token"))
     merge_section("serena", ())
     merge_section("codegraph", ())
+    merge_section("document", ())
+    merge_section("github", ("token",))
+    merge_section("langsmith", ("api_key",))
     return save_backends(current)

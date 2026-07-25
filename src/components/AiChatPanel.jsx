@@ -4,6 +4,7 @@ import {
   fetchChatHistory,
   fetchCrgContext,
   fetchSemanticSearch,
+  importChats,
   restoreChatRevision,
 } from "../api";
 import {
@@ -28,6 +29,41 @@ function formatTs(ts) {
   });
 }
 
+function TraceBlock({ trace }) {
+  const [open, setOpen] = useState(false);
+  if (!trace || typeof trace !== "object") return null;
+  const tools = Array.isArray(trace.tool_calls) ? trace.tool_calls : [];
+  const runs = Array.isArray(trace.runs) ? trace.runs : [];
+  if (!tools.length && !runs.length && !trace.raw) return null;
+  return (
+    <div className="ai-trace">
+      <button type="button" className="btn btn-ghost btn-sm ai-trace-toggle" onClick={() => setOpen((v) => !v)}>
+        {open ? "Hide trace" : "Trace"}
+        {tools.length ? ` · ${tools.length} tools` : ""}
+        {runs.length ? ` · ${runs.length} runs` : ""}
+      </button>
+      {open ? (
+        <div className="ai-trace-body">
+          {tools.length ? (
+            <ul className="ai-trace-tools">
+              {tools.map((tc, i) => (
+                <li key={tc.id || i}>
+                  <strong>{tc.name || "tool"}</strong>
+                  <pre>{typeof tc.input === "string" ? tc.input : JSON.stringify(tc.input ?? tc, null, 2)}</pre>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {runs.length ? (
+            <pre className="ai-trace-runs">{JSON.stringify(runs, null, 2)}</pre>
+          ) : null}
+          {trace.raw ? <pre className="ai-trace-runs">{JSON.stringify(trace.raw, null, 2)}</pre> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function AiChatPanel({
   path,
   fileContent,
@@ -37,6 +73,7 @@ export default function AiChatPanel({
   onPendingPinConsumed,
 }) {
   const pathKey = path ?? "";
+  const isRepoRoot = pathKey === "";
   const threads = useMemo(() => threadsForPath(chats, pathKey), [chats, pathKey]);
   const [activeId, setActiveId] = useState(threads[0]?.id || null);
   const [draft, setDraft] = useState("");
@@ -296,9 +333,35 @@ export default function AiChatPanel({
           <button type="button" className="btn btn-primary btn-sm" onClick={handleNewThread}>
             New thread
           </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={busy}
+            title="Import Cursor agent transcripts into this path (repo root if empty)"
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              try {
+                const res = await importChats({ source: "cursor", path: pathKey, limit: 15 });
+                if (res.chats) onChatsChange?.(res.chats);
+                if (!res.ok) setError(res.error || "Import failed");
+              } catch (err) {
+                setError(err.message || String(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Import Cursor
+          </button>
         </div>
+        {isRepoRoot ? (
+          <p className="muted ai-root-hint">Repo-root threads (imports land here by default).</p>
+        ) : null}
         <ul className="ai-thread-list">
-          {threads.length === 0 && <li className="muted">No threads for this file yet.</li>}
+          {threads.length === 0 && (
+            <li className="muted">{isRepoRoot ? "No root threads yet." : "No threads for this file yet."}</li>
+          )}
           {threads.map((t) => (
             <li key={t.id}>
               <button
@@ -307,7 +370,12 @@ export default function AiChatPanel({
                 onClick={() => setActiveId(t.id)}
               >
                 <span className="ai-thread-title">{t.title || "Thread"}</span>
-                <span className="ai-thread-meta">{t.messages?.length || 0} msgs</span>
+                <span className="ai-thread-meta">
+                  {t.source && t.source !== "app" ? (
+                    <span className={`ai-source-badge is-${t.source}`}>{t.source}</span>
+                  ) : null}
+                  {t.messages?.length || 0} msgs
+                </span>
               </button>
             </li>
           ))}
@@ -334,7 +402,7 @@ export default function AiChatPanel({
           {historyOpen ? (
             <div className="ai-history-panel">
               <p className="muted ai-history-hint">
-                Snapshots in SQLite · LangChain / Cursor traces later
+                Snapshots in SQLite · traces stored when present on the thread
               </p>
               {historyLoading ? <p className="muted">Loading…</p> : null}
               {!historyLoading && !history.length ? (
@@ -368,9 +436,6 @@ export default function AiChatPanel({
       </div>
 
       <div className="ai-main">
-        {!pathKey ? (
-          <p className="muted">Select a file to chat in a path-scoped thread.</p>
-        ) : (
           <>
             <div className="ai-messages">
               {!active && <p className="muted">Start a thread or pin a selection from Code.</p>}
@@ -378,8 +443,14 @@ export default function AiChatPanel({
                 <div key={`${m.at || i}-${i}`} className={`ai-msg is-${m.role}${m.pinned ? " is-pinned" : ""}`}>
                   <div className="ai-msg-role">{m.role === "assistant" ? "Assistant" : m.pinned ? "Pinned" : "You"}</div>
                   <pre className="ai-msg-body">{m.content}</pre>
+                  {m.role === "assistant" && i === (active.messages?.length || 0) - 1 && active.trace ? (
+                    <TraceBlock trace={active.trace} />
+                  ) : null}
                 </div>
               ))}
+              {active?.trace && !(active.messages || []).some((x) => x.role === "assistant") ? (
+                <TraceBlock trace={active.trace} />
+              ) : null}
             </div>
             {error && <p className="error-msg">{error}</p>}
             <form className="ai-composer" onSubmit={handleSend}>
@@ -387,7 +458,7 @@ export default function AiChatPanel({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 rows={3}
-                placeholder="Ask about this file…"
+                placeholder={isRepoRoot ? "Ask about the repository…" : "Ask about this file…"}
                 disabled={busy}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSend(e);
@@ -414,7 +485,6 @@ export default function AiChatPanel({
               </div>
             </form>
           </>
-        )}
       </div>
     </div>
   );

@@ -17,3 +17,4 @@ dist/
 .code-review-graph/
 .codegraph/
 .mimicflow/
+snapshots/

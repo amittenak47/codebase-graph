@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
 import {
+  compareSnapshots,
+  createSnapshot,
   fetchBackends,
   fetchClaudeContextStatus,
+  fetchNotes,
   fetchSerenaStatus,
+  fetchSnapshots,
+  importChats,
   indexClaudeContext,
   saveBackends,
+  syncGithub,
 } from "../api";
 import { loadLlmSettings, providerPresets, saveLlmSettings } from "../llmSettings";
 import { loadUiSettings, saveUiSettings } from "../uiSettings";
@@ -46,13 +52,26 @@ function formatSidecarStatus(ready, error, { startCmd }) {
   return `Not ready — ${msg}`;
 }
 
-export default function SettingsModal({ open, onClose, onSaved, crgJob }) {
+export default function SettingsModal({
+  open,
+  onClose,
+  onSaved,
+  crgJob,
+  documentJob,
+  onNotesChange,
+}) {
   const [form, setForm] = useState(() => loadLlmSettings());
   const [ui, setUi] = useState(() => loadUiSettings());
   const [backends, setBackends] = useState(null);
   const [ccStatus, setCcStatus] = useState(null);
   const [serenaStatus, setSerenaStatus] = useState(null);
   const [sideActionMsg, setSideActionMsg] = useState("");
+  const [docMode, setDocMode] = useState("missing");
+  const [snapshots, setSnapshots] = useState([]);
+  const [snapName, setSnapName] = useState("");
+  const [snapA, setSnapA] = useState("");
+  const [snapB, setSnapB] = useState("");
+  const [snapCompare, setSnapCompare] = useState(null);
 
   const crg = crgJob?.crg ?? null;
   const crgBusy = crgJob?.busy ?? false;
@@ -62,12 +81,16 @@ export default function SettingsModal({ open, onClose, onSaved, crgJob }) {
   const runBuild = crgJob?.runBuild;
   const runUpdate = crgJob?.runUpdate;
   const runEmbed = crgJob?.runEmbed;
+  const docBusy = documentJob?.busy ?? false;
+  const docMsg = documentJob?.actionMsg ?? "";
+  const runDocument = documentJob?.runDocument;
 
   useEffect(() => {
     if (!open) return;
     setForm(loadLlmSettings());
     setUi(loadUiSettings());
     setSideActionMsg("");
+    setSnapCompare(null);
     refreshCrg?.().catch(() => {});
     fetchBackends()
       .then(setBackends)
@@ -78,6 +101,9 @@ export default function SettingsModal({ open, onClose, onSaved, crgJob }) {
     fetchSerenaStatus()
       .then(setSerenaStatus)
       .catch((err) => setSerenaStatus({ ready: false, error: err.message }));
+    fetchSnapshots()
+      .then(setSnapshots)
+      .catch(() => setSnapshots([]));
   }, [open, refreshCrg]);
 
   if (!open) return null;
@@ -504,6 +530,258 @@ export default function SettingsModal({ open, onClose, onSaved, crgJob }) {
               </label>
             )}
           </fieldset>
+
+          <fieldset className="field-group">
+            <legend>Document files (bulk notes)</legend>
+            <p className="field-hint" style={{ marginTop: 0 }}>
+              Uses the AI chat provider above (e.g. Ollama Granite Instruct). Optional Guardian
+              loads rubrics from <code>GRANITE_GUIDELINES_DIR</code> /{" "}
+              <code>document.guidelines_dir</code> — not from this repo.
+            </p>
+            <label className="field">
+              <span>Generator model override</span>
+              <input
+                value={backends?.document?.generator_model || ""}
+                onChange={(e) => patchBackend("document", { generator_model: e.target.value })}
+                placeholder="Leave blank to use AI chat model"
+              />
+            </label>
+            <label className="toggle-field">
+              <input
+                type="checkbox"
+                checked={Boolean(backends?.document?.guardian_enabled)}
+                onChange={(e) => patchBackend("document", { guardian_enabled: e.target.checked })}
+              />
+              <span>Enable Guardian gate (skip write on FAIL)</span>
+            </label>
+            <label className="field">
+              <span>Guardian model</span>
+              <input
+                value={backends?.document?.guardian_model || ""}
+                onChange={(e) => patchBackend("document", { guardian_model: e.target.value })}
+                placeholder="granite-guardian…"
+              />
+            </label>
+            <label className="field">
+              <span>Guidelines dir (external)</span>
+              <input
+                value={backends?.document?.guidelines_dir || ""}
+                onChange={(e) => patchBackend("document", { guidelines_dir: e.target.value })}
+                placeholder="C:\\Users\\…\\granite-doc-stack\\guidelines"
+              />
+            </label>
+            <div className="btn-row">
+              <select value={docMode} onChange={(e) => setDocMode(e.target.value)} aria-label="Scope">
+                <option value="missing">Missing notes only</option>
+                <option value="all">All files</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={docBusy}
+                onClick={async () => {
+                  await persistBackends();
+                  try {
+                    await runDocument?.({ mode: docMode });
+                    setSideActionMsg("Document job started — watch the notification bell");
+                  } catch (err) {
+                    setSideActionMsg(err.message || String(err));
+                  }
+                }}
+              >
+                {docBusy ? "Documenting…" : "Document files…"}
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={persistBackends}>
+                Save config
+              </button>
+            </div>
+            {docMsg ? <p className="settings-action-msg">{docMsg}</p> : null}
+          </fieldset>
+
+          <fieldset className="field-group">
+            <legend>GitHub PR / issues</legend>
+            <p className="field-hint" style={{ marginTop: 0 }}>
+              Imports into notes as <code>gh:pr:N</code> / <code>gh:issue:N</code> with thread +
+              patches. Requires <code>gh</code> CLI. View in Inspector → GitHub.
+            </p>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={async () => {
+                  setSideActionMsg("Syncing GitHub…");
+                  try {
+                    const res = await syncGithub({ types: ["pr", "issue"], state: "all", limit: 40 });
+                    if (res.notes) onNotesChange?.(res.notes);
+                    else onNotesChange?.(await fetchNotes());
+                    setSideActionMsg(
+                      res.ok
+                        ? `Imported ${res.imported} notes`
+                        : res.error || (res.errors || []).join("; ") || "Sync finished"
+                    );
+                  } catch (err) {
+                    setSideActionMsg(err.message || String(err));
+                  }
+                }}
+              >
+                Sync PRs &amp; issues
+              </button>
+            </div>
+          </fieldset>
+
+          <fieldset className="field-group">
+            <legend>Chat import (Cursor / LangSmith)</legend>
+            <p className="field-hint" style={{ marginTop: 0 }}>
+              Imports into repo-root threads (<code>path: ""</code>) with optional{" "}
+              <code>trace</code>. Open AI tab with no file selected (or root) to browse.
+            </p>
+            <label className="field">
+              <span>LangSmith API key</span>
+              <input
+                type="password"
+                value={backends?.langsmith?.api_key || ""}
+                onChange={(e) => patchBackend("langsmith", { api_key: e.target.value })}
+                placeholder="lsv2_…"
+                autoComplete="off"
+              />
+            </label>
+            <label className="field">
+              <span>LangSmith project</span>
+              <input
+                value={backends?.langsmith?.project || ""}
+                onChange={(e) => patchBackend("langsmith", { project: e.target.value })}
+                placeholder="project name"
+              />
+            </label>
+            <div className="btn-row">
+              <button type="button" className="btn btn-secondary" onClick={persistBackends}>
+                Save config
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={async () => {
+                  await persistBackends();
+                  setSideActionMsg("Importing Cursor transcripts…");
+                  try {
+                    const res = await importChats({ source: "cursor", path: "", limit: 20 });
+                    setSideActionMsg(
+                      res.ok ? `Imported ${res.imported} Cursor threads` : res.error || "Import failed"
+                    );
+                  } catch (err) {
+                    setSideActionMsg(err.message || String(err));
+                  }
+                }}
+              >
+                Import Cursor
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={async () => {
+                  await persistBackends();
+                  setSideActionMsg("Importing LangSmith…");
+                  try {
+                    const res = await importChats({ source: "langsmith", path: "", limit: 20 });
+                    setSideActionMsg(
+                      res.ok ? `Imported ${res.imported} LangSmith threads` : res.error || "Import failed"
+                    );
+                  } catch (err) {
+                    setSideActionMsg(err.message || String(err));
+                  }
+                }}
+              >
+                Import LangSmith
+              </button>
+            </div>
+          </fieldset>
+
+          <fieldset className="field-group">
+            <legend>Snapshots (FS + CRG)</legend>
+            <p className="field-hint" style={{ marginTop: 0 }}>
+              Compare-only for now — copies <code>data.json</code> and optional{" "}
+              <code>.code-review-graph</code>. Does not restore live indexes.
+            </p>
+            <div className="btn-row">
+              <input
+                value={snapName}
+                onChange={(e) => setSnapName(e.target.value)}
+                placeholder="Snapshot name"
+                style={{ flex: 1, minWidth: 120 }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={async () => {
+                  setSideActionMsg("Creating snapshot…");
+                  try {
+                    const res = await createSnapshot(snapName || "Snapshot");
+                    setSnapshots(await fetchSnapshots());
+                    setSideActionMsg(res.ok ? `Saved ${res.snapshot?.id}` : res.error || "Failed");
+                  } catch (err) {
+                    setSideActionMsg(err.message || String(err));
+                  }
+                }}
+              >
+                Capture
+              </button>
+            </div>
+            <div className="btn-row" style={{ marginTop: 8 }}>
+              <select value={snapA} onChange={(e) => setSnapA(e.target.value)} aria-label="Snapshot A">
+                <option value="">A…</option>
+                {snapshots.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name || s.id}
+                  </option>
+                ))}
+              </select>
+              <select value={snapB} onChange={(e) => setSnapB(e.target.value)} aria-label="Snapshot B">
+                <option value="">B…</option>
+                {snapshots.map((s) => (
+                  <option key={`b-${s.id}`} value={s.id}>
+                    {s.name || s.id}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={!snapA || !snapB}
+                onClick={async () => {
+                  try {
+                    setSnapCompare(await compareSnapshots(snapA, snapB));
+                  } catch (err) {
+                    setSideActionMsg(err.message || String(err));
+                  }
+                }}
+              >
+                Compare
+              </button>
+            </div>
+            {snapCompare?.ok ? (
+              <p className="settings-action-msg">
+                +{snapCompare.fs?.added_count || 0} −{snapCompare.fs?.removed_count || 0} ~{" "}
+                {snapCompare.fs?.changed_count || 0} files · CRG{" "}
+                {snapCompare.crg?.a?.node_count ?? "?"} → {snapCompare.crg?.b?.node_count ?? "?"} nodes
+              </p>
+            ) : null}
+            {snapshots.length ? (
+              <ul className="settings-action-list">
+                {snapshots.slice(0, 8).map((s) => (
+                  <li key={s.id}>
+                    <strong>{s.name || s.id}</strong> — {s.created_at || ""} ·{" "}
+                    {s.filesystem?.nodes ?? "?"} nodes
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </fieldset>
+
+          {sideActionMsg ? (
+            <p className="settings-action-msg" role="status">
+              {sideActionMsg}
+            </p>
+          ) : null}
 
           <div className="modal-footer">
             <button type="button" className="btn btn-secondary" onClick={onClose}>
