@@ -16,20 +16,20 @@
   --ink: #1a1d24;
   --ink-secondary: #4b5563;
   --muted: #6b7280;
-  --border: #e5e7eb;
-  --border-strong: #d1d5db;
+  --border: #c9d0d8;
+  --border-strong: #9aa3b2;
   --accent: #2563eb;
   --accent-soft: rgba(37, 99, 235, 0.1);
   --accent-ink: #1d4ed8;
   --dir-fill: #ffffff;
-  --dir-stroke: #374151;
-  --file-fill: #f9fafb;
-  --file-stroke: #9ca3af;
-  --edge: #d1d5db;
-  --edge-strong: #6b7280;
+  --dir-stroke: #2d3748;
+  --file-fill: #ffffff;
+  --file-stroke: #64748b;
+  --edge: #94a3b8;
+  --edge-strong: #475569;
   --current-ring: #2563eb;
-  --shadow: 0 1px 0 rgba(26, 29, 36, 0.04);
-  --stage-grid: rgba(26, 29, 36, 0.045);
+  --shadow: 0 1px 0 rgba(26, 29, 36, 0.06);
+  --stage-grid: rgba(26, 29, 36, 0.06);
   --danger-muted: #9a3412;
 }
 
@@ -5709,14 +5709,14 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
 .node.is-file .node-rect {
   fill: var(--file-fill);
   stroke: var(--file-stroke);
-  stroke-width: 1;
+  stroke-width: 1.35;
 }
 
 .node.is-dir .node-rect {
   fill: var(--dir-fill);
   stroke: var(--dir-stroke);
-  stroke-width: 1.35;
-  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.04));
+  stroke-width: 1.5;
+  filter: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.08));
 }
 
 .node.is-hovered .node-rect {

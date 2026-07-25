@@ -53,7 +53,7 @@ EXCLUDE_NAMES = {
 
 # Optional path prefixes skipped (posix, relative to scan root). Override with --exclude.
 DEFAULT_EXCLUDE_PREFIXES: tuple[str, ...] = (
-    "tests/wpt",  # common huge upstream checkout (e.g. Servo); harmless elsewhere
+    "tests/wpt",  # common huge upstream checkout; harmless elsewhere
 )
 
 

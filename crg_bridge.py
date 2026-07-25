@@ -18,7 +18,7 @@ from typing import Any
 
 TOOL_DIR = Path(__file__).resolve().parent
 
-# Large monorepos (e.g. Servo) can take a long time on first build.
+# Large monorepos can take a long time on first build.
 BUILD_TIMEOUT_SEC = int(os.environ.get("CRG_BUILD_TIMEOUT", "3600"))
 QUERY_TIMEOUT_SEC = int(os.environ.get("CRG_QUERY_TIMEOUT", "120"))
 
@@ -510,7 +510,7 @@ def _candidate_paths(rel_path: str) -> list[str]:
     if not rel:
         return []
     out = [rel]
-    # Servo-style: components/foo/bar.rs may be indexed as components/foo/bar/bar.rs
+    # components/foo/bar.rs may be indexed as components/foo/bar/bar.rs
     p = Path(rel)
     if p.suffix and p.stem:
         alt = str(p.parent / p.stem / p.name).replace("\\", "/")
