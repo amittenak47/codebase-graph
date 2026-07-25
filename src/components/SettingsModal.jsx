@@ -182,7 +182,7 @@ export default function SettingsModal({ open, onClose, onSaved, crgJob }) {
             </p>
             <p className="field-hint field-hint-tight">
               <span className="field-hint-nowrap">
-                Details: <code>docs/MULTI_BACKEND.md</code>
+                Details: <code>docs/USAGE.md</code>
               </span>
             </p>
             <div className="btn-row">

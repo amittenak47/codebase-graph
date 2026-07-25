@@ -34,7 +34,7 @@ npm install
 npm run dev
 ```
 
-Open the URL Vite prints (usually http://127.0.0.1:5173). In **Settings → Structural backend**, click **Build graph** (first build of a huge monorepo can take minutes). Optional: **Semantic backend** (CRG Embed or claude-context) and **Serena** refine — see [`docs/MULTI_BACKEND.md`](docs/MULTI_BACKEND.md).
+Open the URL Vite prints (usually http://127.0.0.1:5173). In **Settings → Structural backend**, click **Build graph** (first build of a huge monorepo can take minutes). Optional: **Semantic backend** (CRG Embed or claude-context) and **Serena** refine — see [`docs/USAGE.md`](docs/USAGE.md).
 
 ### Production-style
 
@@ -46,7 +46,7 @@ python server.py
 
 ## Usage
 
-Short day-to-day reference: [`docs/USAGE.md`](docs/USAGE.md). Multi-backend setup: [`docs/MULTI_BACKEND.md`](docs/MULTI_BACKEND.md).
+Day-to-day reference: [`docs/USAGE.md`](docs/USAGE.md).
 
 - **Double-click** a directory to **focus** it — the graph compacts to that subtree (parent stub + children), so deep navigation stays readable.
 - **Drag nodes** to rearrange; use **Stretch** / **Depth** sliders to space the layout; **Reset positions** clears manual placement.
@@ -78,7 +78,7 @@ Paths are sandboxed to `root_path` in `data.json`.
 
 ## Later (deferred)
 
-claude-context (semantic), Serena (LSP refine), CodeGraph as CRG alternate, RPG/ZeroRepo Plan mode — see [`docs/MULTI_BACKEND.md`](docs/MULTI_BACKEND.md).
+claude-context (semantic), Serena (LSP refine), CodeGraph as CRG alternate, RPG/ZeroRepo Plan mode — see [`docs/USAGE.md`](docs/USAGE.md).
 
 ## Layout modes for the tool itself
 
