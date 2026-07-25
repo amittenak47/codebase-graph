@@ -1,3 +1,25 @@
+import { useState } from "react";
+import NotificationBell from "./NotificationBell";
+
+function DefaultBrandMark() {
+  return (
+    <span className="cg-brand-mark" aria-hidden="true">
+      <svg className="cg-brand-mark-svg" viewBox="0 0 24 24" fill="none">
+        <circle cx="7.5" cy="8" r="2.4" fill="currentColor" />
+        <circle cx="16.5" cy="8" r="2.4" fill="currentColor" />
+        <circle cx="12" cy="16.5" r="2.4" fill="currentColor" />
+        <path
+          d="M9.6 8.9 14.4 8.9M8.4 9.8 10.9 14.4M15.6 9.8 13.1 14.4"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          opacity="0.85"
+        />
+      </svg>
+    </span>
+  );
+}
+
 export default function TopBar({
   rootName,
   crumbs = [],
@@ -9,16 +31,34 @@ export default function TopBar({
   onOpenSettings,
   onToggleTheme,
   onCrumb,
+  notifications = [],
+  notifyOpen = false,
+  onNotifyOpenChange,
+  onNotifyDismiss,
+  onNotifyClear,
 }) {
+  const [useProjectIcon, setUseProjectIcon] = useState(true);
+
   return (
     <header className="cg-topbar">
       <div className="cg-topbar-left">
         <div className="cg-brand" title={rootName}>
-          <span className="cg-brand-mark" aria-hidden="true" />
+          {useProjectIcon ? (
+            <img
+              className="cg-brand-icon"
+              src="/api/project-icon"
+              alt=""
+              width={24}
+              height={24}
+              onError={() => setUseProjectIcon(false)}
+            />
+          ) : (
+            <DefaultBrandMark />
+          )}
           <nav className="cg-crumbs" aria-label="Focus path">
             {crumbs.map((c, i) => (
               <span key={`${c.path}-${i}`} className="cg-crumb-wrap">
-                {i > 0 && <span className="cg-crumb-sep">/</span>}
+                {i > 0 && <span className="cg-crumb-sep">›</span>}
                 <button
                   type="button"
                   className={`cg-crumb${i === crumbs.length - 1 ? " is-current" : ""}`}
@@ -29,6 +69,11 @@ export default function TopBar({
               </span>
             ))}
           </nav>
+          {stats ? (
+            <p className="cg-stats" title={generatedAt ? `generated ${generatedAt}` : ""}>
+              {stats.dirs} dirs · {stats.files} files
+            </p>
+          ) : null}
         </div>
 
         <div className="cg-mode-seg" role="group" aria-label="Stage view">
@@ -50,17 +95,25 @@ export default function TopBar({
       </div>
 
       <div className="cg-topbar-right">
-        <p className="cg-stats" title={stats ? `generated ${generatedAt || "—"}` : ""}>
-          {stats ? `${stats.dirs} dirs · ${stats.files} files` : "—"}
-        </p>
-        <button type="button" className="cg-palette-trigger" onClick={() => onOpenPalette?.()}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <button
+          type="button"
+          className="cg-icon-btn"
+          onClick={() => onOpenPalette?.()}
+          title="Command palette (⌘K / Ctrl+K)"
+          aria-label="Open command palette"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
             <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
           </svg>
-          <span>Paths, symbols, actions…</span>
-          <kbd>⌘K</kbd>
         </button>
+        <NotificationBell
+          items={notifications}
+          open={notifyOpen}
+          onOpenChange={onNotifyOpenChange}
+          onDismiss={onNotifyDismiss}
+          onClear={onNotifyClear}
+        />
         <button type="button" className="cg-icon-btn" onClick={() => onOpenSettings?.()} title="Settings" aria-label="Settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path

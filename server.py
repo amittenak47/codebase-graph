@@ -9,8 +9,14 @@ Usage:
 Serves:
   GET/PUT  /api/file?path=rel/path
   GET      /api/media?path=rel/path   # binary images for Overview preview
+  GET      /api/project-icon          # favicon/logo if present under repo root
   GET/PUT  /api/notes
+  GET      /api/notes/history?key=&limit=
+  POST     /api/notes/restore          # { id: revisionId }
+  POST     /api/notes/history/delete   # { id: revisionId }
   GET/PUT  /api/chats
+  GET      /api/chats/history?path=&thread=&limit=
+  POST     /api/chats/restore          # { id: revisionId }
   POST     /api/llm/chat
   GET      /api/meta
   GET      /api/crg/status
@@ -21,8 +27,15 @@ Serves:
   GET      /api/crg/relations?path=
   GET      /api/crg/context?path=
   GET      /api/crg/symbols?path=          # Overview function/class blocks
-  GET      /api/crg/search?q=&kind=&limit= # Symbol FTS (Phase 2)
+  GET      /api/crg/search?q=&kind=&limit= # Symbol FTS / semantic (Phase 2)
   GET      /api/crg/trace?symbol=          # Callers/callees (Phase 3)
+  POST     /api/crg/embed                  # Vector embeddings for semantic search
+  GET/PUT  /api/backends                   # claude-context + Serena + CodeGraph config
+  GET      /api/claude-context/status
+  POST     /api/claude-context/index
+  GET      /api/serena/status
+  POST     /api/serena/refine
+  GET      /api/semantic/search?q=&backend=&limit=  # routes CRG vs claude-context (+ optional Serena refine)
   Static:  ./dist if present, else project root (and Vite proxies /api in dev)
 """
 
@@ -39,7 +52,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+import backends_config
+import claude_context_bridge
 import crg_bridge
+import notes_store
+import serena_bridge
 
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 2_000_000
@@ -55,7 +72,39 @@ IMAGE_EXTS = {
     ".svg",
     ".avif",
 }
+PROJECT_ICON_CANDIDATES = (
+    "favicon.ico",
+    "favicon.png",
+    "favicon.svg",
+    "apple-touch-icon.png",
+    "logo.svg",
+    "logo.png",
+    "icon.png",
+    "icon.svg",
+    "assets/favicon.ico",
+    "assets/logo.svg",
+    "assets/logo.png",
+    "docs/favicon.ico",
+    "public/favicon.ico",
+)
 LLM_TIMEOUT_SEC = 120
+
+
+def send_image_bytes(handler: BaseHTTPRequestHandler, path: Path) -> bool:
+    """Write an image file response. Returns False if too large."""
+    raw = path.read_bytes()
+    if len(raw) > MAX_MEDIA_BYTES:
+        return False
+    ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    if path.suffix.lower() == ".svg":
+        ctype = "image/svg+xml"
+    handler.send_response(200)
+    handler.send_header("Content-Type", ctype)
+    handler.send_header("Content-Length", str(len(raw)))
+    handler.send_header("Cache-Control", "private, max-age=60")
+    handler.end_headers()
+    handler.wfile.write(raw)
+    return True
 
 
 def load_root() -> Path:
@@ -75,6 +124,7 @@ def load_root() -> Path:
 
 ROOT = load_root()
 NOTES_PATH = TOOL_DIR / "notes.json"
+NOTES_DB_PATH = notes_store.NOTES_DB_PATH
 CHATS_PATH = TOOL_DIR / "chats.json"
 
 
@@ -213,6 +263,19 @@ class Handler(BaseHTTPRequestHandler):
                 notes = {}
             return json_response(self, 200, {"notes": notes})
 
+        if parsed.path == "/api/notes/history":
+            qs = parse_qs(parsed.query)
+            key = unquote((qs.get("key") or [""])[0])
+            try:
+                limit = int((qs.get("limit") or ["50"])[0])
+            except ValueError:
+                limit = 50
+            try:
+                history = notes_store.list_history(key, limit=limit, db_path=NOTES_DB_PATH)
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            return json_response(self, 200, {"key": key, "history": history})
+
         if parsed.path == "/api/chats":
             if CHATS_PATH.is_file():
                 try:
@@ -222,6 +285,29 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 chats = {"byPath": {}}
             return json_response(self, 200, {"chats": chats})
+
+        if parsed.path == "/api/chats/history":
+            qs = parse_qs(parsed.query)
+            path_key = unquote((qs.get("path") or [""])[0])
+            thread_id = unquote((qs.get("thread") or [""])[0]) or None
+            try:
+                limit = int((qs.get("limit") or ["50"])[0])
+            except ValueError:
+                limit = 50
+            try:
+                history = notes_store.list_chat_history(
+                    path_key,
+                    thread_id=thread_id,
+                    limit=limit,
+                    db_path=NOTES_DB_PATH,
+                )
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            return json_response(
+                self,
+                200,
+                {"path": path_key, "thread": thread_id, "history": history},
+            )
 
         if parsed.path == "/api/file":
             qs = parse_qs(parsed.query)
@@ -254,21 +340,25 @@ class Handler(BaseHTTPRequestHandler):
             if path.suffix.lower() not in IMAGE_EXTS:
                 return json_response(self, 415, {"error": "not a supported image type"})
             try:
-                raw = path.read_bytes()
+                if not send_image_bytes(self, path):
+                    return json_response(self, 413, {"error": "image too large to preview"})
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
-            if len(raw) > MAX_MEDIA_BYTES:
-                return json_response(self, 413, {"error": "image too large to preview"})
-            ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-            if path.suffix.lower() == ".svg":
-                ctype = "image/svg+xml"
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "private, max-age=60")
-            self.end_headers()
-            self.wfile.write(raw)
             return
+
+        if parsed.path == "/api/project-icon":
+            for rel in PROJECT_ICON_CANDIDATES:
+                path = safe_resolve(rel)
+                if path is None or not path.is_file():
+                    continue
+                if path.suffix.lower() not in IMAGE_EXTS:
+                    continue
+                try:
+                    if send_image_bytes(self, path):
+                        return
+                except OSError:
+                    continue
+            return json_response(self, 404, {"error": "no project icon"})
 
         if parsed.path == "/api/crg/status":
             try:
@@ -367,6 +457,52 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
 
+        if parsed.path == "/api/backends":
+            return json_response(self, 200, {"backends": backends_config.public_backends()})
+
+        if parsed.path == "/api/claude-context/status":
+            try:
+                return json_response(self, 200, claude_context_bridge.status(ROOT))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/serena/status":
+            try:
+                return json_response(self, 200, serena_bridge.status(ROOT))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/semantic/search":
+            qs = parse_qs(parsed.query)
+            q = unquote((qs.get("q") or qs.get("query") or [""])[0])
+            backend = unquote((qs.get("backend") or ["crg"])[0]).strip().lower() or "crg"
+            refine = (qs.get("refine") or ["0"])[0] not in ("0", "false", "no")
+            try:
+                limit = int((qs.get("limit") or ["24"])[0])
+            except ValueError:
+                limit = 24
+            try:
+                if backend in ("claude-context", "claude_context", "cc"):
+                    payload = claude_context_bridge.search(ROOT, q, limit=limit)
+                else:
+                    payload = crg_bridge.search_symbols(ROOT, q, limit=limit)
+                results = payload.get("results") if isinstance(payload, dict) else []
+                if refine and isinstance(results, list) and results:
+                    refined = serena_bridge.refine_hits(ROOT, results)
+                    payload = {
+                        **(payload if isinstance(payload, dict) else {}),
+                        "results": refined.get("results") or results,
+                        "serena": {
+                            "refined": bool(refined.get("refined")),
+                            "reason": refined.get("reason"),
+                        },
+                    }
+                return json_response(self, 200, payload)
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
         return self.serve_static(parsed.path)
 
     def do_POST(self) -> None:
@@ -408,6 +544,113 @@ class Handler(BaseHTTPRequestHandler):
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200, result)
 
+        if parsed.path == "/api/crg/embed":
+            provider = str(payload.get("provider") or "local")
+            model = payload.get("model")
+            try:
+                result = crg_bridge.start_job(
+                    ROOT,
+                    "embed",
+                    provider=provider,
+                    model=str(model) if model else None,
+                )
+            except FileNotFoundError as exc:
+                return json_response(self, 503, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200, result)
+
+        if parsed.path == "/api/claude-context/index":
+            force = bool(payload.get("force"))
+            try:
+                return json_response(self, 200, claude_context_bridge.index(ROOT, force=force))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/serena/refine":
+            hits = payload.get("hits")
+            if not isinstance(hits, list):
+                return json_response(self, 400, {"error": "hits must be an array"})
+            try:
+                return json_response(self, 200, serena_bridge.refine_hits(ROOT, hits))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+
+        if parsed.path == "/api/notes/restore":
+            rev_id = payload.get("id")
+            try:
+                rev_id = int(rev_id)
+            except (TypeError, ValueError):
+                return json_response(self, 400, {"error": "id must be an integer"})
+            try:
+                rev = notes_store.get_revision(rev_id, db_path=NOTES_DB_PATH)
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            if not rev:
+                return json_response(self, 404, {"error": "revision not found"})
+            notes = notes_store.load_notes_file(NOTES_PATH)
+            key = rev["key"]
+            note = rev.get("note") if isinstance(rev.get("note"), dict) else {}
+            # Delete revisions store the pre-delete payload — restore that content.
+            restored = {
+                "title": note.get("title") or "",
+                "body": note.get("body") or "",
+            }
+            if isinstance(note.get("selection"), dict):
+                restored["selection"] = note["selection"]
+            notes[key] = restored
+            try:
+                revisions = notes_store.save_notes_with_history(
+                    NOTES_PATH, notes, db_path=NOTES_DB_PATH
+                )
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            return json_response(
+                self,
+                200,
+                {"ok": True, "notes": notes, "restored": rev, "revisions": revisions},
+            )
+
+        if parsed.path == "/api/notes/history/delete":
+            rev_id = payload.get("id")
+            try:
+                rev_id = int(rev_id)
+            except (TypeError, ValueError):
+                return json_response(self, 400, {"error": "id must be an integer"})
+            try:
+                deleted = notes_store.delete_revision(rev_id, db_path=NOTES_DB_PATH)
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            if not deleted:
+                return json_response(self, 404, {"error": "revision not found"})
+            return json_response(self, 200, {"ok": True, "id": rev_id})
+
+        if parsed.path == "/api/chats/restore":
+            rev_id = payload.get("id")
+            try:
+                rev_id = int(rev_id)
+            except (TypeError, ValueError):
+                return json_response(self, 400, {"error": "id must be an integer"})
+            try:
+                rev = notes_store.get_chat_revision(rev_id, db_path=NOTES_DB_PATH)
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            if not rev:
+                return json_response(self, 404, {"error": "revision not found"})
+            chats = notes_store.load_chats_file(CHATS_PATH)
+            chats = notes_store.restore_chat_revision_into(chats, rev)
+            try:
+                revisions = notes_store.save_chats_with_history(
+                    CHATS_PATH, chats, db_path=NOTES_DB_PATH
+                )
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            return json_response(
+                self,
+                200,
+                {"ok": True, "chats": chats, "restored": rev, "revisions": revisions},
+            )
+
         json_response(self, 404, {"error": "not found"})
 
     def do_PUT(self) -> None:
@@ -423,20 +666,34 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(notes, dict):
                 return json_response(self, 400, {"error": "notes must be an object"})
             try:
-                NOTES_PATH.write_text(json.dumps(notes, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                revisions = notes_store.save_notes_with_history(
+                    NOTES_PATH, notes, db_path=NOTES_DB_PATH
+                )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
-            return json_response(self, 200, {"ok": True})
+            return json_response(self, 200, {"ok": True, "revisions": revisions})
+
+        if parsed.path == "/api/backends":
+            backends = payload.get("backends")
+            if not isinstance(backends, dict):
+                return json_response(self, 400, {"error": "backends must be an object"})
+            try:
+                saved = backends_config.merge_backends_update(backends)
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            return json_response(self, 200, {"ok": True, "backends": backends_config.public_backends(saved)})
 
         if parsed.path == "/api/chats":
             chats = payload.get("chats")
             if not isinstance(chats, dict):
                 return json_response(self, 400, {"error": "chats must be an object"})
             try:
-                CHATS_PATH.write_text(json.dumps(chats, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                revisions = notes_store.save_chats_with_history(
+                    CHATS_PATH, chats, db_path=NOTES_DB_PATH
+                )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
-            return json_response(self, 200, {"ok": True})
+            return json_response(self, 200, {"ok": True, "revisions": revisions})
 
         if parsed.path == "/api/file":
             rel = payload.get("path")
@@ -507,6 +764,7 @@ def main() -> int:
     print(f"Codebase Graph server on http://{args.host}:{args.port}")
     print(f"Repo root: {ROOT}")
     print(f"Notes: {NOTES_PATH}")
+    print(f"SQLite: {NOTES_DB_PATH} (notes + chats)")
     print(f"Chats: {CHATS_PATH}")
     try:
         httpd.serve_forever()

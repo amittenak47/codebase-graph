@@ -65,30 +65,82 @@ export function buildStructuralGraph(mode, payload, centerPath, rootPath = "") {
     }
   } else {
     const buckets = [
-      { key: "callers", role: "caller", results: payload?.callers?.results || [] },
-      { key: "callees", role: "callee", results: payload?.callees?.results || [] },
-      { key: "tests", role: "test", results: payload?.tests?.results || [] },
+      { key: "callers", role: "caller", results: payload?.callers?.results || payload?.callers || [] },
+      { key: "callees", role: "callee", results: payload?.callees?.results || payload?.callees || [] },
+      { key: "tests", role: "test", results: payload?.tests?.results || payload?.tests || [] },
     ];
+
+    function addSymbolOrFile(item, role) {
+      if (!item) return null;
+      if (typeof item === "string") {
+        if (!item.includes("/") && !item.includes("\\") && !/\.[a-zA-Z0-9]+$/.test(item)) {
+          const id = `sym:${item}`;
+          if (!nodes.has(id)) {
+            nodes.set(id, {
+              id,
+              path: "",
+              name: item,
+              kind: "file",
+              role,
+              structRole: role,
+              depth: 1,
+            });
+          }
+          return id;
+        }
+        return addNode(item, role);
+      }
+      const pathRaw =
+        item.relative_path ||
+        item.file ||
+        item.path ||
+        item.importer ||
+        "";
+      const name =
+        item.name ||
+        item.qualified_name ||
+        shortName(toRelPath(pathRaw, rootPath)) ||
+        "symbol";
+      const qn = item.qualified_name || item.id || "";
+      const rel = toRelPath(pathRaw, rootPath);
+      // Prefer unique symbol id when we have a name (function neighborhood)
+      const id = qn
+        ? `sym:${qn}`
+        : rel
+          ? `${rel}::${name}`
+          : `sym:${name}`;
+      if (!nodes.has(id)) {
+        nodes.set(id, {
+          id,
+          path: rel || center,
+          name,
+          kind: "file",
+          role,
+          structRole: role,
+          depth: 1,
+          symbolKind: item.kind || "",
+        });
+      } else if (role === "center") {
+        nodes.get(id).role = "center";
+      }
+      return id;
+    }
+
+    // Relabel center with traced symbol when provided
+    if (payload?.centerSymbol?.name || payload?.centerSymbol?.qualified_name) {
+      const c = nodes.get(center || "__root__");
+      if (c) {
+        c.name = payload.centerSymbol.name || payload.centerSymbol.qualified_name;
+        c.structRole = "center";
+      }
+    }
+
     for (const bucket of buckets) {
       let n = 0;
-      for (const item of bucket.results) {
-        if (n >= 12) break;
-        const raw =
-          (typeof item === "string" ? item : null) ||
-          item?.relative_path ||
-          item?.file ||
-          item?.path ||
-          item?.importer ||
-          (typeof item?.import_target === "string" &&
-          (item.import_target.includes("/") ||
-            item.import_target.includes("\\") ||
-            /^[A-Za-z]:/.test(item.import_target))
-            ? item.import_target
-            : null) ||
-          "";
-        // Skip crate/module symbols without a filesystem path (keep lists in the panel only)
-        if (!raw) continue;
-        const id = addNode(raw, bucket.role);
+      const list = Array.isArray(bucket.results) ? bucket.results : [];
+      for (const item of list) {
+        if (n >= 14) break;
+        const id = addSymbolOrFile(item, bucket.role);
         if (!id || id === (center || "__root__")) continue;
         if (bucket.role === "caller" || bucket.role === "test") {
           edges.push({ from: id, to: center || "__root__", kind: bucket.role });

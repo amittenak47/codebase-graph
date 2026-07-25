@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { fetchData, fetchNotes, fetchChats, fetchCrgRelations, fetchCrgImpact, fetchCrgQuery } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchData, fetchNotes, fetchChats, saveChats, fetchCrgRelations, fetchCrgImpact, fetchCrgQuery } from "./api";
 import GraphView from "./graph/GraphView";
 import {
   buildFlatIndex,
   expandAncestors,
+  findNode,
+  collectDirPathsUnder,
+  collectSiblingDirPaths,
   pathKey,
   parentPath,
   segmentsFromPath,
@@ -16,8 +19,9 @@ import FileWorkspace from "./components/FileWorkspace";
 import SettingsModal from "./components/SettingsModal";
 import { loadBookmarks, saveBookmarks } from "./bookmarks";
 import { emptyChats } from "./chats";
-import { loadUiSettings } from "./uiSettings";
+import { loadUiSettings, saveUiSettings } from "./uiSettings";
 import { buildStructuralGraph, toRelPath } from "./structuralGraph";
+import { useCrgJob } from "./useCrgJob";
 
 export default function App() {
   const [tree, setTree] = useState(null);
@@ -34,9 +38,12 @@ export default function App() {
   const [pageByPath, setPageByPath] = useState({});
   const [focusPath, setFocusPath] = useState("");
   const [overrides, setOverrides] = useState({});
-  const [spacingX, setSpacingX] = useState(1.2);
-  const [spacingY, setSpacingY] = useState(1.1);
-  const [maxDepthBelow, setMaxDepthBelow] = useState(2);
+  const [uiSettings, setUiSettings] = useState(() => loadUiSettings());
+  const [spacingX, setSpacingX] = useState(() => loadUiSettings().layoutPreset?.spacingX ?? 1.2);
+  const [spacingY, setSpacingY] = useState(() => loadUiSettings().layoutPreset?.spacingY ?? 1.1);
+  const [maxDepthBelow, setMaxDepthBelow] = useState(
+    () => loadUiSettings().layoutPreset?.maxDepthBelow ?? 2
+  );
   const [fitToWindow, setFitToWindow] = useState(false);
   const [packToFrame, setPackToFrame] = useState(false);
   const [selectedPath, setSelectedPath] = useState("");
@@ -47,13 +54,14 @@ export default function App() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState(() => {
     const raw = Number(localStorage.getItem("codebase-graph-inspector-width"));
-    return Number.isFinite(raw) && raw >= 280 ? Math.min(900, raw) : 440;
+    const fallback = 560;
+    if (!Number.isFinite(raw) || raw < 280) return fallback;
+    return Math.min(1600, raw);
   });
   const [bookmarks, setBookmarks] = useState([]);
   const [stageMode, setStageMode] = useState("graph"); // 'graph' | 'workspace'
-  const [openPanes, setOpenPanes] = useState([]); // { id, kind: 'file'|'graph', path?, spanRow? }[]
+  const [openPanes, setOpenPanes] = useState([]); // { id, kind: 'file'|'graph'|'assistant', path?, spanRow?, subTab? }[]
   const [activePaneId, setActivePaneId] = useState(null);
-  const [uiSettings, setUiSettings] = useState(() => loadUiSettings());
   const [relationEdges, setRelationEdges] = useState([]);
   const [graphMode, setGraphMode] = useState("files"); // files | impact | relations
   const [structuralGraph, setStructuralGraph] = useState(null);
@@ -61,6 +69,69 @@ export default function App() {
   const [structuralError, setStructuralError] = useState("");
   /** Directory focus when Impact/Relations graph view was first entered. */
   const [structuralOriginFocus, setStructuralOriginFocus] = useState(null);
+  /** Symbol to expand/highlight in Overview after palette / trace jump. */
+  const [pendingFocusSymbol, setPendingFocusSymbol] = useState(null);
+  const [notifications, setNotifications] = useState([]);
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const crgJob = useCrgJob();
+  const prevCrgBusyRef = useRef(false);
+
+  const upsertNotification = useCallback((entry) => {
+    const id = entry.id || `n-${Date.now()}`;
+    setNotifications((prev) => {
+      const rest = prev.filter((n) => n.id !== id);
+      return [{ ...entry, id, ts: entry.ts || Date.now(), read: false }, ...rest].slice(0, 50);
+    });
+    return id;
+  }, []);
+
+  const showToast = useCallback(
+    (message) => {
+      const text = String(message || "").trim();
+      if (!text) return;
+      upsertNotification({ message: text, kind: "info", title: "Activity" });
+    },
+    [upsertNotification]
+  );
+
+  useEffect(() => {
+    if (crgJob.busy) {
+      const label =
+        crgJob.job === "embed" ? "Embedding graph" : crgJob.job === "update" ? "Updating graph" : "Building graph";
+      upsertNotification({
+        id: "crg-job",
+        kind: "progress",
+        title: label,
+        message: crgJob.actionMsg || "Working…",
+        progress: true,
+      });
+    } else if (prevCrgBusyRef.current && crgJob.actionMsg) {
+      const isError = /fail|error/i.test(crgJob.actionMsg);
+      upsertNotification({
+        id: "crg-job",
+        kind: isError ? "error" : "success",
+        title: "Graph index",
+        message: crgJob.actionMsg,
+        progress: false,
+      });
+    }
+    prevCrgBusyRef.current = crgJob.busy;
+  }, [crgJob.busy, crgJob.job, crgJob.actionMsg, upsertNotification]);
+
+  const dismissNotification = useCallback((id) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+
+  const clearNotifications = useCallback(() => {
+    setNotifications((prev) => prev.filter((n) => n.progress));
+  }, []);
+
+  const handleNotifyOpenChange = useCallback((open) => {
+    setNotifyOpen(open);
+    if (open) {
+      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    }
+  }, []);
 
   function newPaneId(prefix) {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -103,6 +174,15 @@ export default function App() {
     localStorage.setItem("codebase-graph-inspector-width", String(inspectorWidth));
   }, [inspectorWidth]);
 
+  const persistChats = useCallback(async (next) => {
+    setChats(next);
+    try {
+      await saveChats(next);
+    } catch (err) {
+      console.error("Failed to save chats", err);
+    }
+  }, []);
+
   useEffect(() => {
     const path = selectedKind === "file" ? selectedPath : "";
     const show = uiSettings.showCrgRelationsOverlay !== false;
@@ -134,6 +214,17 @@ export default function App() {
       setBookmarks((prev) => {
         if (prev.some((b) => b.path === p)) return prev.filter((b) => b.path !== p);
         return [...prev, { path: p, name: name || p || rootName, kind: kind || "dir" }];
+      });
+    },
+    [rootName]
+  );
+
+  const addBookmark = useCallback(
+    (path, name, kind) => {
+      const p = path ?? "";
+      setBookmarks((prev) => {
+        if (prev.some((b) => b.path === p)) return prev;
+        return [...prev, { path: p, name: name || p || rootName, kind: kind || "file" }];
       });
     },
     [rootName]
@@ -192,6 +283,11 @@ export default function App() {
       setSelectedSegments(segs);
       setSelectedKind("file");
       setInspectorCollapsed(false);
+      requestAnimationFrame(() => {
+        window.dispatchEvent(
+          new CustomEvent("codebase-graph-fit", { detail: { mode: "center", path: rel } })
+        );
+      });
     },
     [rootPath]
   );
@@ -215,6 +311,20 @@ export default function App() {
       setSelectedKind("file");
       setInspectorCollapsed(false);
       setStageMode("graph");
+      setPendingFocusSymbol({
+        name: sym?.name || "",
+        qualified_name: sym?.qualified_name || "",
+        line_start: sym?.line_start || sym?.start_line || null,
+        id: sym?.id || "",
+      });
+      // Recenter after focus/layout updates
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          window.dispatchEvent(
+            new CustomEvent("codebase-graph-fit", { detail: { mode: "center", path: rel } })
+          );
+        });
+      });
     },
     [rootPath]
   );
@@ -230,8 +340,9 @@ export default function App() {
       const graph = buildStructuralGraph(
         "relations",
         {
-          callers: { results: callers },
-          callees: { results: callees },
+          callers,
+          callees,
+          centerSymbol: center,
           summary: center?.qualified_name
             ? `Trace · ${center.qualified_name}`
             : `Trace · ${center?.name || centerPath}`,
@@ -451,6 +562,38 @@ export default function App() {
     setStageMode("workspace");
   }, []);
 
+  const placeAssistantPane = useCallback((slotIndex = null, subTab = "ask") => {
+    setOpenPanes((prev) => {
+      const existing = prev.find((p) => p.kind === "assistant");
+      if (existing) {
+        setActivePaneId(existing.id);
+        return prev.map((p) =>
+          p.kind === "assistant" ? { ...p, subTab: subTab === "notes" ? "notes" : "ask" } : p
+        );
+      }
+      const pane = {
+        id: newPaneId("assistant"),
+        kind: "assistant",
+        spanRow: false,
+        subTab: subTab === "notes" ? "notes" : "ask",
+      };
+      setActivePaneId(pane.id);
+      if (slotIndex != null && slotIndex >= 0 && slotIndex <= prev.length && prev.length < 4) {
+        const next = [...prev];
+        next.splice(Math.min(slotIndex, next.length), 0, pane);
+        return next.slice(0, 4);
+      }
+      return [...prev, pane].slice(0, 4);
+    });
+    setStageMode("workspace");
+  }, []);
+
+  const setAssistantSubTab = useCallback((paneId, subTab) => {
+    setOpenPanes((prev) =>
+      prev.map((p) => (p.id === paneId ? { ...p, subTab } : p))
+    );
+  }, []);
+
   const dockGraphToWorkspace = useCallback(() => {
     placeGraphPane(0);
   }, [placeGraphPane]);
@@ -496,14 +639,16 @@ export default function App() {
     setSelectedKind(kind);
   }, []);
 
-  const onFocus = useCallback((path) => {
+  const onFocus = useCallback((path, { expand = true } = {}) => {
     setFocusPath(path ?? "");
     setOverrides({});
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      next.add(path ?? "");
-      return next;
-    });
+    if (expand) {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        next.add(path ?? "");
+        return next;
+      });
+    }
   }, []);
 
   const onFocusRoot = useCallback(() => {
@@ -521,6 +666,51 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const onToggleSubtree = useCallback(
+    (path) => {
+      const segs = segmentsFromPath(path ?? "");
+      const node = findNode(tree, segs);
+      if (!node || node.kind !== "dir") return;
+      const paths = collectDirPathsUnder(node, segs);
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        const fullyExpanded = paths.length > 0 && paths.every((p) => prev.has(p));
+        if (fullyExpanded) {
+          for (const p of paths) next.delete(p);
+        } else {
+          next.add("");
+          for (const p of paths) next.add(p);
+        }
+        return next;
+      });
+    },
+    [tree]
+  );
+
+  const onToggleSiblingDirs = useCallback(
+    (path) => {
+      const siblingPaths = collectSiblingDirPaths(tree, path ?? "");
+      if (!siblingPaths.length) return;
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        const allOpen = siblingPaths.every((p) => prev.has(p));
+        if (allOpen) {
+          for (const p of siblingPaths) {
+            next.delete(p);
+            for (const q of next) {
+              if (q.startsWith(p + "/")) next.delete(q);
+            }
+          }
+        } else {
+          next.add("");
+          for (const p of siblingPaths) next.add(p);
+        }
+        return next;
+      });
+    },
+    [tree]
+  );
 
   const onHide = useCallback((path) => {
     setHidden((prev) => new Set(prev).add(path));
@@ -580,6 +770,15 @@ export default function App() {
     setSelectedSegments(hit.segments);
     setSelectedKind(hit.kind);
     setInspectorCollapsed(false);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.dispatchEvent(
+          new CustomEvent("codebase-graph-fit", {
+            detail: { mode: "center", path: hit.path ?? "" },
+          })
+        );
+      });
+    });
   }
 
   /** Reveal a path on the graph (from palette or inspector title double-click). */
@@ -594,6 +793,40 @@ export default function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- revealHit is stable enough for this UI action
   }, []);
+
+  const openInGraphFromTree = useCallback(
+    (path, segments, kind, { notify = true } = {}) => {
+      const segs = segments || segmentsFromPath(path ?? "");
+      const name = segs[segs.length - 1] || rootName;
+      const hitKind = kind === "dir" ? "dir" : "file";
+      if (graphMode !== "files") clearStructuralState();
+      revealHit({
+        path: path ?? "",
+        name,
+        kind: hitKind,
+        segments: segs,
+      });
+      setStageMode("graph");
+      if (notify) {
+        showToast(`Opened “${name}” on graph`);
+      }
+    },
+    [rootName, graphMode, clearStructuralState, showToast]
+  );
+
+  const addToWorkspaceFromTree = useCallback(
+    (path, name, kind = "file", { notify = true } = {}) => {
+      if (kind === "dir") {
+        openInGraphFromTree(path, segmentsFromPath(path ?? ""), "dir", { notify: false });
+        if (notify) showToast(`Focused “${name || path || rootName}” on graph`);
+        return;
+      }
+      if (!path) return;
+      openFilePane(path);
+      if (notify) showToast(`Added “${name || path.split("/").pop()}” to workspace`);
+    },
+    [openFilePane, openInGraphFromTree, showToast, rootName]
+  );
 
   function toggleTheme() {
     const root = document.documentElement;
@@ -765,6 +998,19 @@ export default function App() {
     onSpacingXChange: setSpacingX,
     onSpacingYChange: setSpacingY,
     onMaxDepthChange: setMaxDepthBelow,
+    onSaveLayoutPreset: () => {
+      const next = saveUiSettings({
+        ...uiSettings,
+        layoutPreset: { spacingX, spacingY, maxDepthBelow },
+      });
+      setUiSettings(next);
+    },
+    onResetLayoutPreset: () => {
+      setSpacingX(1.2);
+      setSpacingY(1.1);
+      setMaxDepthBelow(2);
+      setOverrides({});
+    },
     onResetOverrides: () => setOverrides({}),
     onDock: dockGraphToWorkspace,
     onFocusRoot,
@@ -801,6 +1047,11 @@ export default function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onToggleTheme={toggleTheme}
+        notifications={notifications}
+        notifyOpen={notifyOpen}
+        onNotifyOpenChange={handleNotifyOpenChange}
+        onNotifyDismiss={dismissNotification}
+        onNotifyClear={clearNotifications}
         onCrumb={(c) => {
           onFocus(c.path);
           onSelect(c.path, c.segments, "dir");
@@ -817,10 +1068,15 @@ export default function App() {
           collapsed={leftRailCollapsed}
           onCollapsedChange={setLeftRailCollapsed}
           onToggleExpand={onToggleExpand}
+          onToggleSubtree={onToggleSubtree}
+          onToggleSiblingDirs={onToggleSiblingDirs}
           onSelect={onSelect}
           onFocus={onFocus}
+          onOpenInGraph={openInGraphFromTree}
+          onAddToWorkspace={addToWorkspaceFromTree}
           onOpenBookmark={openBookmark}
           onRemoveBookmark={removeBookmark}
+          onAddBookmark={addBookmark}
         />
 
         <section className="stage cg-stage" aria-label="Stage">
@@ -834,6 +1090,15 @@ export default function App() {
                 title="Add the directory graph as a pane"
               >
                 Add graph
+              </button>
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => placeAssistantPane()}
+                disabled={openPanes.some((p) => p.kind === "assistant") || openPanes.length >= 4}
+                title="Add Ask & Notes as a pane"
+              >
+                Add Ask/Notes
               </button>
               {openPanes.length > 0 && (
                 <button
@@ -861,8 +1126,23 @@ export default function App() {
               onOpenInInspector={openPathInInspector}
               onDropPath={dropPathIntoSlot}
               onPlaceGraph={placeGraphPane}
+              onPlaceAssistant={placeAssistantPane}
               onToggleSpanRow={toggleSpanRow}
               renderGraph={() => <GraphView {...graphProps} showDock={false} />}
+              assistantProps={{
+                contextPath: selectedPath ?? "",
+                contextKind: selectedKind || "dir",
+                displayName:
+                  selectedPath === "" || selectedPath == null
+                    ? rootName
+                    : selectedPath.split("/").pop(),
+                fileContent: "",
+                notes,
+                onNotesChange: setNotes,
+                chats,
+                onChatsChange: persistChats,
+                onSubTabChange: setAssistantSubTab,
+              }}
             />
           )}
         </section>
@@ -876,7 +1156,7 @@ export default function App() {
           notes={notes}
           onNotesChange={setNotes}
           chats={chats}
-          onChatsChange={setChats}
+          onChatsChange={persistChats}
           hidden={hidden}
           onHide={onHide}
           onUnhide={onUnhide}
@@ -908,6 +1188,8 @@ export default function App() {
           onJumpToFile={jumpToFile}
           onOpenSymbolPath={openSymbolPath}
           onShowTraceOnGraph={showTraceOnGraph}
+          pendingFocusSymbol={pendingFocusSymbol}
+          onPendingFocusSymbolConsumed={() => setPendingFocusSymbol(null)}
         />
       </div>
 
@@ -925,10 +1207,12 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        crgJob={crgJob}
         onSaved={({ ui }) => {
           if (ui) setUiSettings(ui);
         }}
       />
+
     </div>
   );
 }

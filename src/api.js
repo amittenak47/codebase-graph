@@ -27,6 +27,36 @@ export async function saveNotes(notes) {
   return payload;
 }
 
+export async function fetchNoteHistory(key, limit = 50) {
+  const q = new URLSearchParams({ key: key ?? "", limit: String(limit) });
+  const r = await fetch(`/api/notes/history?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Load note history failed (${r.status})`);
+  return payload.history || [];
+}
+
+export async function restoreNoteRevision(id) {
+  const r = await fetch("/api/notes/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Restore note failed (${r.status})`);
+  return payload;
+}
+
+export async function deleteNoteRevision(id) {
+  const r = await fetch("/api/notes/history/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Delete note revision failed (${r.status})`);
+  return payload;
+}
+
 export async function fetchFile(path) {
   const r = await fetch(`/api/file?path=${encodeURIComponent(path)}`);
   const payload = await r.json().catch(() => ({}));
@@ -64,6 +94,26 @@ export async function saveChats(chats) {
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Save chats failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchChatHistory(path = "", threadId = null, limit = 50) {
+  const q = new URLSearchParams({ path: path ?? "", limit: String(limit) });
+  if (threadId) q.set("thread", threadId);
+  const r = await fetch(`/api/chats/history?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Load chat history failed (${r.status})`);
+  return payload.history || [];
+}
+
+export async function restoreChatRevision(id) {
+  const r = await fetch("/api/chats/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Restore chat failed (${r.status})`);
   return payload;
 }
 
@@ -105,6 +155,17 @@ export async function updateCrg({ skipFlows = true } = {}) {
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `CRG update failed (${r.status})`);
+  return payload;
+}
+
+export async function embedCrg({ provider = "local", model = null } = {}) {
+  const r = await fetch("/api/crg/embed", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, model }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `CRG embed failed (${r.status})`);
   return payload;
 }
 
@@ -154,6 +215,66 @@ export async function fetchCrgSearch(query, { kind = "", limit = 30 } = {}) {
   const r = await fetch(`/api/crg/search?${q}`);
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `CRG search failed (${r.status})`);
+  return payload;
+}
+
+/** Route semantic/symbol search by Settings backend (CRG or claude-context). */
+export async function fetchSemanticSearch(
+  query,
+  { backend = "crg", limit = 24, refine = false } = {}
+) {
+  const q = new URLSearchParams({
+    q: query || "",
+    backend: backend || "crg",
+    limit: String(limit),
+    refine: refine ? "1" : "0",
+  });
+  const r = await fetch(`/api/semantic/search?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Semantic search failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchBackends() {
+  const r = await fetch("/api/backends");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Backends failed (${r.status})`);
+  return payload.backends || {};
+}
+
+export async function saveBackends(backends) {
+  const r = await fetch("/api/backends", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ backends }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Save backends failed (${r.status})`);
+  return payload.backends || {};
+}
+
+export async function fetchClaudeContextStatus() {
+  const r = await fetch("/api/claude-context/status");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `claude-context status failed (${r.status})`);
+  return payload;
+}
+
+export async function indexClaudeContext({ force = false } = {}) {
+  const r = await fetch("/api/claude-context/index", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ force }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `claude-context index failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchSerenaStatus() {
+  const r = await fetch("/api/serena/status");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Serena status failed (${r.status})`);
   return payload;
 }
 

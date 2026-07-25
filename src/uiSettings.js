@@ -11,19 +11,43 @@ export const DEFAULT_UI_SETTINGS = {
   enableFileOutline: false,
   /** When true, the Overview outline toggle may be enabled. Kept false while parsing is disabled. */
   fileOutlineAvailable: false,
-  /** Structural intelligence backend (v1: code-review-graph only). */
+  /**
+   * Structural intelligence backend.
+   * "crg" (default) | "codegraph" (alternate — not dual-indexed with CRG).
+   */
   structuralBackend: "crg",
+  /**
+   * Semantic search backend for Command Palette → Semantic / AI Retrieve.
+   * "crg" (CRG embed/FTS) | "claude-context" (Zilliz hybrid search sidecar).
+   */
+  semanticBackend: "crg",
+  /** When true, post-process semantic/symbol hits through Serena refine sidecar. */
+  serenaRefine: false,
   /** Draw one-hop CRG import edges on the filesystem graph when a file is selected. */
   showCrgRelationsOverlay: true,
+  /** Saved graph layout preset. */
+  layoutPreset: {
+    spacingX: 1.2,
+    spacingY: 1.1,
+    maxDepthBelow: 2,
+  },
 };
 
 export function loadUiSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_UI_SETTINGS };
-    return { ...DEFAULT_UI_SETTINGS, ...JSON.parse(raw) };
+    if (!raw) return { ...DEFAULT_UI_SETTINGS, layoutPreset: { ...DEFAULT_UI_SETTINGS.layoutPreset } };
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_UI_SETTINGS,
+      ...parsed,
+      layoutPreset: {
+        ...DEFAULT_UI_SETTINGS.layoutPreset,
+        ...(parsed.layoutPreset || {}),
+      },
+    };
   } catch {
-    return { ...DEFAULT_UI_SETTINGS };
+    return { ...DEFAULT_UI_SETTINGS, layoutPreset: { ...DEFAULT_UI_SETTINGS.layoutPreset } };
   }
 }
 

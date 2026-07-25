@@ -7,6 +7,19 @@ export const DEFAULT_LLM_SETTINGS = {
   model: "gpt-4o-mini",
 };
 
+/** Common models per provider for pickers (custom values still allowed). */
+export const MODEL_OPTIONS = {
+  openai: [
+    "gpt-4o-mini",
+    "gpt-4o",
+    "gpt-4.1-mini",
+    "gpt-4.1",
+    "o4-mini",
+    "o3-mini",
+  ],
+  ollama: ["llama3.2", "llama3.1", "qwen2.5", "mistral", "codellama", "deepseek-coder-v2"],
+};
+
 export function loadLlmSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -38,4 +51,8 @@ export function providerPresets(provider) {
     baseUrl: "https://api.openai.com/v1",
     model: "gpt-4o-mini",
   };
+}
+
+export function modelsForProvider(provider) {
+  return MODEL_OPTIONS[provider] || MODEL_OPTIONS.openai;
 }

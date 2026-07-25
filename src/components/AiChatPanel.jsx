@@ -1,12 +1,32 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { chatCompletion, fetchCrgContext } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  chatCompletion,
+  fetchChatHistory,
+  fetchCrgContext,
+  fetchSemanticSearch,
+  restoreChatRevision,
+} from "../api";
 import {
   deleteThread,
   newThread,
   threadsForPath,
   upsertThread,
 } from "../chats";
-import { loadLlmSettings } from "../llmSettings";
+import { loadLlmSettings, saveLlmSettings } from "../llmSettings";
+import { loadUiSettings } from "../uiSettings";
+import ModelPicker from "./ModelPicker";
+
+function formatTs(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
 export default function AiChatPanel({
   path,
@@ -15,7 +35,6 @@ export default function AiChatPanel({
   onChatsChange,
   pendingPin,
   onPendingPinConsumed,
-  onOpenSettings,
 }) {
   const pathKey = path ?? "";
   const threads = useMemo(() => threadsForPath(chats, pathKey), [chats, pathKey]);
@@ -23,14 +42,55 @@ export default function AiChatPanel({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const settings = loadLlmSettings();
+  const [settings, setSettings] = useState(() => loadLlmSettings());
+  const [history, setHistory] = useState([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const pinHandled = useRef(null);
+
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key === "codebase-graph-llm" || e.key == null) setSettings(loadLlmSettings());
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("codebase-graph-llm-changed", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("codebase-graph-llm-changed", onStorage);
+    };
+  }, []);
+
+  function setModel(model) {
+    const next = saveLlmSettings({ ...loadLlmSettings(), model });
+    setSettings(next);
+    window.dispatchEvent(new Event("codebase-graph-llm-changed"));
+  }
 
   useEffect(() => {
     if (!threads.some((t) => t.id === activeId)) {
       setActiveId(threads[0]?.id || null);
     }
   }, [threads, activeId]);
+
+  const loadHistory = useCallback(async () => {
+    if (!activeId) {
+      setHistory([]);
+      return;
+    }
+    setHistoryLoading(true);
+    try {
+      const rows = await fetchChatHistory(pathKey, activeId, 30);
+      setHistory(rows);
+    } catch {
+      setHistory([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [pathKey, activeId]);
+
+  useEffect(() => {
+    if (historyOpen) loadHistory();
+  }, [historyOpen, loadHistory]);
 
   useEffect(() => {
     if (!pendingPin) return;
@@ -66,7 +126,8 @@ export default function AiChatPanel({
   const active = threads.find((t) => t.id === activeId) || null;
 
   async function persist(nextChats) {
-    onChatsChange(nextChats);
+    await onChatsChange(nextChats);
+    if (historyOpen) loadHistory();
   }
 
   function handleNewThread() {
@@ -78,7 +139,73 @@ export default function AiChatPanel({
 
   async function handleDelete() {
     if (!active) return;
-    persist(deleteThread(chats, pathKey, active.id));
+    await persist(deleteThread(chats, pathKey, active.id));
+  }
+
+  async function handleRestore(revId) {
+    setBusy(true);
+    setError("");
+    try {
+      const payload = await restoreChatRevision(revId);
+      if (payload.chats) await onChatsChange(payload.chats);
+      const tid = payload.restored?.threadId || payload.restored?.thread?.id;
+      if (tid) setActiveId(tid);
+      await loadHistory();
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRetrieve() {
+    const q = draft.trim() || pathKey.split("/").pop() || pathKey;
+    if (!q || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const ui = loadUiSettings();
+      const res = await fetchSemanticSearch(q, {
+        backend: ui.semanticBackend || "crg",
+        limit: 8,
+        refine: Boolean(ui.serenaRefine),
+      });
+      const hits = res.results || [];
+      const lines = hits.length
+        ? hits.map((h, i) => {
+            const loc = h.path
+              ? `${h.path}${h.line_start ? `:${h.line_start}` : ""}`
+              : "";
+            return `${i + 1}. ${h.kind || "sym"} ${h.name || h.qualified_name || "?"}${
+              loc ? ` — ${loc}` : ""
+            }`;
+          })
+        : ["(no CRG hits — try Embed in Settings for semantic mode)"];
+      const block = [
+        `Retrieved related symbols for “${q}” (${res.search_mode || "fts"}):`,
+        ...lines,
+      ].join("\n");
+
+      let thread = active;
+      if (!thread) {
+        thread = newThread(`Retrieve · ${q.slice(0, 32)}`);
+        setActiveId(thread.id);
+      }
+      const nextThread = {
+        ...thread,
+        messages: [
+          ...thread.messages,
+          { role: "user", content: block, pinned: true, at: new Date().toISOString() },
+        ],
+        updatedAt: new Date().toISOString(),
+        title: thread.messages.length ? thread.title : `Retrieve · ${q.slice(0, 32)}`,
+      };
+      await persist(upsertThread(chats, pathKey, nextThread));
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleSend(e) {
@@ -134,7 +261,7 @@ export default function AiChatPanel({
 
       const cfg = loadLlmSettings();
       if (cfg.provider !== "ollama" && !cfg.apiKey) {
-        throw new Error("Add an API key in AI settings (top bar).");
+        throw new Error("Add an API key in Settings (top bar gear).");
       }
       const result = await chatCompletion({
         provider: cfg.provider,
@@ -169,9 +296,6 @@ export default function AiChatPanel({
           <button type="button" className="btn btn-primary btn-sm" onClick={handleNewThread}>
             New thread
           </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenSettings} title="AI settings">
-            Settings
-          </button>
         </div>
         <ul className="ai-thread-list">
           {threads.length === 0 && <li className="muted">No threads for this file yet.</li>}
@@ -188,9 +312,59 @@ export default function AiChatPanel({
             </li>
           ))}
         </ul>
-        <p className="ai-model-hint muted">
-          {settings.provider} · {settings.model || "no model"}
-        </p>
+        <div className="ai-model-picker">
+          <span className="ai-model-provider muted">{settings.provider}</span>
+          <ModelPicker
+            provider={settings.provider}
+            value={settings.model || ""}
+            onChange={setModel}
+            compact
+          />
+        </div>
+        <div className="ai-history">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm ai-history-toggle"
+            onClick={() => setHistoryOpen((v) => !v)}
+            disabled={!activeId}
+            title="Thread revisions stored in notes.db"
+          >
+            {historyOpen ? "Hide history" : "History"}
+          </button>
+          {historyOpen ? (
+            <div className="ai-history-panel">
+              <p className="muted ai-history-hint">
+                Snapshots in SQLite · LangChain / Cursor traces later
+              </p>
+              {historyLoading ? <p className="muted">Loading…</p> : null}
+              {!historyLoading && !history.length ? (
+                <p className="muted">No revisions yet for this thread.</p>
+              ) : null}
+              <ul className="ai-history-list">
+                {history.map((rev) => (
+                  <li key={rev.id}>
+                    <div className="ai-history-row">
+                      <div>
+                        <span className="ai-history-ts">{formatTs(rev.ts)}</span>
+                        <span className="ai-history-meta">
+                          {rev.action === "delete" ? "deleted" : "saved"} · {rev.messageCount} msgs
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleRestore(rev.id)}
+                        disabled={busy}
+                      >
+                        Restore
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       <div className="ai-main">
@@ -225,6 +399,15 @@ export default function AiChatPanel({
                     Delete thread
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleRetrieve}
+                  disabled={busy}
+                  title="Pull related CRG symbols into this thread (uses semantic search after Embed)"
+                >
+                  Retrieve
+                </button>
                 <button type="submit" className="btn btn-primary" disabled={busy || !draft.trim()}>
                   {busy ? "Thinking…" : "Send"}
                 </button>

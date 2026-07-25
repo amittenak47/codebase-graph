@@ -204,14 +204,39 @@ def update(repo: Path, *, skip_flows: bool = True) -> dict[str, Any]:
     return st
 
 
+def embed(repo: Path, *, provider: str = "local", model: str | None = None) -> dict[str, Any]:
+    """Compute vector embeddings for semantic search (`code-review-graph embed`)."""
+    args = ["embed", "--provider", provider or "local"]
+    if model:
+        args.extend(["--model", model])
+    code, out, err = _run(args, timeout=BUILD_TIMEOUT_SEC, repo=repo)
+    st = status(repo)
+    st["embed"] = {
+        "ok": code == 0,
+        "exit_code": code,
+        "stdout": (out or "").strip()[:500],
+        "stderr": (err or "").strip()[:800],
+        "provider": provider or "local",
+        "model": model,
+    }
+    return st
+
+
 def job_snapshot() -> dict[str, Any]:
     with _job_lock:
         return dict(_job)
 
 
-def start_job(repo: Path, op: str, *, skip_flows: bool = True) -> dict[str, Any]:
-    """Start build/update in a background thread; returns immediately."""
-    if op not in ("build", "update"):
+def start_job(
+    repo: Path,
+    op: str,
+    *,
+    skip_flows: bool = True,
+    provider: str = "local",
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Start build/update/embed in a background thread; returns immediately."""
+    if op not in ("build", "update", "embed"):
         return {"ok": False, "error": f"unsupported op: {op}"}
     if not crg_available():
         return {
@@ -245,14 +270,22 @@ def start_job(repo: Path, op: str, *, skip_flows: bool = True) -> dict[str, Any]
             if op == "build":
                 result = build(repo, skip_flows=skip_flows)
                 detail = result.get("build") or {}
-            else:
+            elif op == "update":
                 result = update(repo, skip_flows=skip_flows)
                 detail = result.get("update") or {}
+            else:
+                result = embed(repo, provider=provider, model=model)
+                detail = result.get("embed") or {}
             ok = bool(detail.get("ok"))
             if ok and result.get("up_to_date"):
                 msg = (
                     f"Already up to date · {result.get('nodes', 0)} nodes · "
                     f"{result.get('edges', 0)} edges · {result.get('files', 0)} files"
+                )
+            elif ok and op == "embed":
+                msg = (
+                    f"Embed done ({provider or 'local'}) · "
+                    f"{result.get('nodes', 0)} nodes — search may use semantic mode"
                 )
             elif ok:
                 msg = (
@@ -283,7 +316,7 @@ def start_job(repo: Path, op: str, *, skip_flows: bool = True) -> dict[str, Any]
                     }
                 )
 
-    threading.Thread(target=worker, name=f"crg-{op}", daemon=True).start()
+    threading.Thread(target=worker, daemon=True).start()
     with _job_lock:
         return {"ok": True, "started": True, "job": dict(_job)}
 

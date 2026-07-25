@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchCrgSearch } from "../api";
+import { fetchCrgSearch, fetchSemanticSearch } from "../api";
+import { loadUiSettings } from "../uiSettings";
 
 /**
- * Unified palette: paths + CRG symbols + commands.
+ * Unified palette: paths + CRG symbols + semantic (CRG or claude-context) + commands.
  */
 export default function CommandPalette({
   open,
@@ -15,11 +16,12 @@ export default function CommandPalette({
   onOpenSymbol,
 }) {
   const [query, setQuery] = useState("");
-  const [scope, setScope] = useState("all"); // all | paths | symbols | commands
+  const [scope, setScope] = useState("all"); // all | paths | symbols | semantic | commands
   const [index, setIndex] = useState(0);
   const [symbolHits, setSymbolHits] = useState([]);
   const [symbolLoading, setSymbolLoading] = useState(false);
   const [symbolError, setSymbolError] = useState("");
+  const [searchMode, setSearchMode] = useState("");
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -29,6 +31,7 @@ export default function CommandPalette({
     setIndex(0);
     setSymbolHits([]);
     setSymbolError("");
+    setSearchMode("");
     const t = setTimeout(() => inputRef.current?.focus(), 20);
     return () => clearTimeout(t);
   }, [open]);
@@ -54,25 +57,40 @@ export default function CommandPalette({
   useEffect(() => {
     if (!open) return undefined;
     const q = query.trim();
-    const wantSymbols = scope === "symbols" || (scope === "all" && q.length >= 2);
+    const wantSymbols =
+      scope === "symbols" ||
+      scope === "semantic" ||
+      (scope === "all" && q.length >= 2);
     if (!wantSymbols || q.length < 2) {
       setSymbolHits([]);
       setSymbolError("");
+      setSearchMode("");
       setSymbolLoading(false);
       return undefined;
     }
     let cancelled = false;
     setSymbolLoading(true);
     const t = setTimeout(() => {
-      fetchCrgSearch(q, { limit: 20 })
+      const ui = loadUiSettings();
+      const useSemanticRoute = scope === "semantic";
+      const req = useSemanticRoute
+        ? fetchSemanticSearch(q, {
+            backend: ui.semanticBackend || "crg",
+            limit: 24,
+            refine: Boolean(ui.serenaRefine),
+          })
+        : fetchCrgSearch(q, { limit: 20 });
+      req
         .then((res) => {
           if (cancelled) return;
           setSymbolHits(res.results || []);
-          setSymbolError(res.ok ? "" : res.error || "Search failed");
+          setSearchMode(res.search_mode || res.backend || "fts");
+          setSymbolError(res.ok === false ? res.error || "Search failed" : "");
         })
         .catch((err) => {
           if (cancelled) return;
           setSymbolHits([]);
+          setSearchMode("");
           setSymbolError(err.message || String(err));
         })
         .finally(() => {
@@ -90,15 +108,36 @@ export default function CommandPalette({
     if (scope === "all" || scope === "paths") {
       for (const p of pathHits) out.push({ type: "path", item: p });
     }
-    if (scope === "all" || scope === "symbols") {
+    if (scope === "all" || scope === "symbols" || scope === "semantic") {
       if (symbolLoading && query.trim().length >= 2) {
-        out.push({ type: "hint", item: { label: "Searching symbols…" } });
-      } else if (symbolError && (scope === "symbols" || query.trim().length >= 2)) {
+        out.push({
+          type: "hint",
+          item: {
+            label:
+              scope === "semantic"
+                ? "Semantic search…"
+                : "Searching symbols…",
+          },
+        });
+      } else if (symbolError && (scope === "symbols" || scope === "semantic" || query.trim().length >= 2)) {
         out.push({ type: "hint", item: { label: symbolError } });
       } else {
         for (const s of symbolHits) out.push({ type: "symbol", item: s });
-        if (scope === "symbols" && query.trim().length >= 2 && !symbolHits.length && !symbolLoading) {
-          out.push({ type: "hint", item: { label: "No symbol matches." } });
+        if (
+          (scope === "symbols" || scope === "semantic") &&
+          query.trim().length >= 2 &&
+          !symbolHits.length &&
+          !symbolLoading
+        ) {
+          out.push({
+            type: "hint",
+            item: {
+              label:
+                scope === "semantic"
+                  ? "No semantic matches. Check Settings → Semantic backend (CRG Embed or claude-context Index)."
+                  : "No symbol matches.",
+            },
+          });
         }
       }
     }
@@ -106,7 +145,7 @@ export default function CommandPalette({
       for (const c of commandHits) out.push({ type: "command", item: c });
     }
     return out;
-  }, [scope, pathHits, commandHits, symbolHits, symbolLoading, symbolError, query]);
+  }, [scope, pathHits, commandHits, symbolHits, symbolLoading, symbolError, query, searchMode]);
 
   useEffect(() => {
     setIndex(0);
@@ -149,7 +188,11 @@ export default function CommandPalette({
           <input
             ref={inputRef}
             type="search"
-            placeholder="Paths, symbols, actions…"
+            placeholder={
+              scope === "semantic"
+                ? "Semantic: describe what you’re looking for…"
+                : "Paths, symbols, actions…"
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -178,6 +221,7 @@ export default function CommandPalette({
             ["all", "All"],
             ["paths", "Paths"],
             ["symbols", "Symbols"],
+            ["semantic", "Semantic"],
             ["commands", "Commands"],
           ].map(([id, label]) => (
             <button
@@ -211,8 +255,11 @@ export default function CommandPalette({
                   </>
                 ) : row.type === "symbol" ? (
                   <>
-                    <span className="cg-palette-kind">{row.item.kind}</span>
-                    <span className="cg-palette-title">{row.item.name}</span>
+                    <span className="cg-palette-kind">
+                      {row.item.kind}
+                      {scope === "semantic" && searchMode ? ` · ${searchMode}` : ""}
+                    </span>
+                    <span className="cg-palette-title">{row.item.name || row.item.qualified_name}</span>
                     <span className="cg-palette-sub">
                       {row.item.path}
                       {row.item.line_start ? `:${row.item.line_start}` : ""}
@@ -233,7 +280,8 @@ export default function CommandPalette({
         </ul>
 
         <p className="cg-palette-footer">
-          Enter reveal · Shift+Enter open file · Esc close · Symbols via CRG search
+          Enter reveal · Shift+Enter open file · Esc close
+          {searchMode ? ` · Search mode: ${searchMode}` : " · Symbols via CRG · Semantic via Settings backend"}
         </p>
       </div>
     </div>

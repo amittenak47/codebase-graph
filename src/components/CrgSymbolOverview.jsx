@@ -49,11 +49,18 @@ function TraceList({ title, items, onOpen, empty }) {
  */
 export default function CrgSymbolOverview({
   path,
+  graphMode = "files",
+  structuralOriginFocus = null,
+  rootName = "repo",
+  focusSymbol = null,
+  onFocusSymbolConsumed,
   onRevealInCode,
   onPinToNotes,
   onPinToAi,
   onOpenSymbol,
   onShowTraceOnGraph,
+  onExitToOrigin,
+  onExitToCurrentFile,
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -94,6 +101,38 @@ export default function CrgSymbolOverview({
   }, [path]);
 
   const blocks = payload?.blocks || [];
+
+  useEffect(() => {
+    if (!focusSymbol || !blocks.length) return;
+    const name = (focusSymbol.name || "").toLowerCase();
+    const qn = (focusSymbol.qualified_name || "").toLowerCase();
+    const line = focusSymbol.line_start;
+    const match =
+      blocks.find(
+        (b) =>
+          (qn && (b.qualified_name || "").toLowerCase() === qn) ||
+          (focusSymbol.id && b.id === focusSymbol.id)
+      ) ||
+      blocks.find((b) => name && (b.name || "").toLowerCase() === name) ||
+      (line
+        ? blocks.find(
+            (b) =>
+              Number(b.start_line || b.line_start) <= Number(line) &&
+              Number(b.end_line || b.line_end || b.start_line) >= Number(line)
+          )
+        : null);
+    if (match) {
+      selectForTrace(match);
+    }
+    onFocusSymbolConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSymbol, blocks]);
+
+  const viewingTrace = graphMode === "relations" || graphMode === "impact";
+  const originLabel =
+    structuralOriginFocus === "" || structuralOriginFocus == null
+      ? rootName
+      : structuralOriginFocus;
 
   function toggleExpand(id) {
     setExpanded((prev) => {
@@ -242,10 +281,37 @@ export default function CrgSymbolOverview({
           <div className="crg-trace-head">
             <h4>Trace</h4>
             {traceLoading ? <span className="muted">Loading…</span> : null}
-            {trace && !traceLoading ? (
+          </div>
+          {viewingTrace ? (
+            <div className="crg-graph-toggle">
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => onExitToOrigin?.()}
+                  title={`Return to the directory focus from when you opened this view (${originLabel})`}
+                >
+                  Origin graph
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onExitToCurrentFile?.()}
+                  title="Exit and show the filesystem graph rooted at this file’s folder"
+                >
+                  Here in files
+                </button>
+              </div>
+              <p className="field-hint">
+                Origin = focus when you started ({originLabel}). Here = file graph for the selected
+                file.
+              </p>
+            </div>
+          ) : trace && !traceLoading ? (
+            <div className="crg-graph-toggle">
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary"
                 disabled={!trace.callers?.length && !trace.callees?.length}
                 onClick={() => {
                   const block = blocks.find((b) => b.id === activeId);
@@ -255,11 +321,16 @@ export default function CrgSymbolOverview({
                     callees: trace.callees || [],
                   });
                 }}
+                title="Show callers and callees as a neighborhood on the canvas"
               >
                 Show on graph
               </button>
-            ) : null}
-          </div>
+              <p className="field-hint">
+                Animate out the folder graph and show this call neighborhood. Use Origin graph to
+                return.
+              </p>
+            </div>
+          ) : null}
           {traceError ? <p className="error-msg">{traceError}</p> : null}
           {trace && !traceLoading ? (
             <div className="crg-trace-grid">

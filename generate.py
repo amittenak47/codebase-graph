@@ -91,6 +91,24 @@ def should_exclude(rel_posix: str, name: str, prefixes: tuple[str, ...]) -> bool
     return False
 
 
+def count_file_loc(path: Path) -> int:
+    """Newline count for text-ish files; 0 for binary / unreadable."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return 0
+    if not data:
+        return 0
+    sample = data[:8192]
+    if b"\0" in sample:
+        return 0
+    # Reject high control-char ratio as binary
+    ctrl = sum(1 for b in sample if b < 9 or (13 < b < 32))
+    if ctrl > max(8, len(sample) // 20):
+        return 0
+    return data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
+
+
 def scan_dir(
     abs_path: Path,
     rel_posix: str,
@@ -106,6 +124,7 @@ def scan_dir(
         entries = []
 
     entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
+    loc_total = 0
 
     for entry in entries:
         name = entry.name
@@ -114,20 +133,25 @@ def scan_dir(
             continue
         if entry.is_dir() and not entry.is_symlink():
             stats["dirs"] += 1
-            children.append(scan_dir(entry, child_rel, stats, prefixes, root_name))
+            child = scan_dir(entry, child_rel, stats, prefixes, root_name)
+            loc_total += int(child.get("loc") or 0)
+            children.append(child)
         elif entry.is_file() or entry.is_symlink():
             if entry.is_symlink() and entry.is_dir():
                 continue
             stats["files"] += 1
-            children.append({"name": name, "kind": "file"})
+            loc = count_file_loc(entry) if entry.is_file() else 0
+            loc_total += loc
+            stats["lines"] = stats.get("lines", 0) + loc
+            children.append({"name": name, "kind": "file", "loc": loc})
 
     node_name = abs_path.name if rel_posix else root_name
-    return {"name": node_name, "kind": "dir", "children": children}
+    return {"name": node_name, "kind": "dir", "loc": loc_total, "children": children}
 
 
 def build_payload(root: Path, prefixes: tuple[str, ...]) -> dict:
     root_name = root.name or "repo"
-    stats = {"dirs": 1, "files": 0}
+    stats = {"dirs": 1, "files": 0, "lines": 0}
     tree = scan_dir(root, "", stats, prefixes, root_name)
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

@@ -1,3 +1,5 @@
+import { langCounts, langSegments } from "./lang";
+
 export const NODE_W = 168;
 export const NODE_H = 52;
 export const RANK_GAP = 88;
@@ -274,7 +276,13 @@ export function childCounts(node) {
     if (c.kind === "dir") dirs += 1;
     else files += 1;
   }
-  return { dirs, files, total: children.length };
+  const loc = node?.loc != null ? Number(node.loc) : null;
+  return {
+    dirs,
+    files,
+    total: children.length,
+    loc: Number.isFinite(loc) ? loc : null,
+  };
 }
 
 export function sortChildren(children) {
@@ -321,6 +329,7 @@ export function collectVisible(tree, expanded, hidden, pageByPath = {}, options 
         role: "parent-stub",
         expanded: false,
         counts: childCounts(parent),
+        langs: langSegments(langCounts(parent).counts),
       });
       edges.push({
         from: parentPath || "__root__",
@@ -338,6 +347,10 @@ export function collectVisible(tree, expanded, hidden, pageByPath = {}, options 
 
     const absDepth = focusDepthOffset + depthFromFocus;
     const counts = node.kind === "dir" ? childCounts(node) : null;
+    const langs =
+      node.kind === "dir"
+        ? langSegments(langCounts(node).counts)
+        : null;
     // Under focus: only treat as expanded if in expanded set AND within depth budget
     // Focus itself is always "open" for showing children when expanded.has(focus) or we auto-expand focus
     const canExpand =
@@ -357,6 +370,7 @@ export function collectVisible(tree, expanded, hidden, pageByPath = {}, options 
       role: path === focusPath ? "focus" : "node",
       expanded: isExpanded,
       counts,
+      langs,
     });
 
     if (!isExpanded) return;
@@ -504,6 +518,37 @@ export function expandAncestors(expanded, segments) {
     next.add(pathKey(segments.slice(0, i)));
   }
   return next;
+}
+
+/** All directory paths under a node (inclusive), for shift-expand in the tree. */
+export function collectDirPathsUnder(node, segments = []) {
+  const out = [];
+  if (!node || node.kind !== "dir") return out;
+  const path = pathKey(segments);
+  out.push(path);
+  for (const c of node.children || []) {
+    if (c.kind === "dir") {
+      out.push(...collectDirPathsUnder(c, [...segments, c.name]));
+    }
+  }
+  return out;
+}
+
+/** Sibling directory paths under the same parent (excludes `path`). */
+export function collectSiblingDirPaths(tree, path) {
+  const segs = segmentsFromPath(path ?? "");
+  if (!segs.length) return [];
+  const parentSegs = segs.slice(0, -1);
+  const parent = findNode(tree, parentSegs);
+  if (!parent || parent.kind !== "dir") return [];
+  const selfName = segs[segs.length - 1];
+  const out = [];
+  for (const c of parent.children || []) {
+    if (c.kind === "dir" && c.name !== selfName) {
+      out.push(pathKey([...parentSegs, c.name]));
+    }
+  }
+  return out;
 }
 
 export function parentPath(path) {

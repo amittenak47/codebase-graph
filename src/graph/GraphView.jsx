@@ -8,6 +8,7 @@ import {
   parentPath,
   computePackedOverrides,
 } from "./layout";
+import { langFromName, formatDirStats } from "./lang";
 
 const ANIM_MS = 420;
 const DBL_MS = 320;
@@ -30,25 +31,47 @@ function clampPackZoom(zoom) {
   return Math.min(PACK_ZOOM_MAX, Math.max(PACK_ZOOM_MIN, z));
 }
 
-function langFromName(name = "") {
-  const ext = String(name).includes(".") ? String(name).split(".").pop().toLowerCase() : "";
-  if (["js", "jsx", "mjs", "cjs"].includes(ext)) return "js";
-  if (["ts", "tsx"].includes(ext)) return "ts";
-  if (["py"].includes(ext)) return "py";
-  if (["rs"].includes(ext)) return "rs";
-  if (["go"].includes(ext)) return "go";
-  if (["css", "scss"].includes(ext)) return "css";
-  if (["html", "htm", "svg"].includes(ext)) return "html";
-  if (["json", "toml", "yaml", "yml"].includes(ext)) return "data";
-  if (["md", "mdx", "txt"].includes(ext)) return "doc";
-  if (["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) return "img";
-  return ext ? "other" : "";
+function nodeWidthFor(label, kind, sub = "") {
+  const name = String(label || "");
+  const stats = String(sub || "");
+  if (kind === "dir") {
+    const nameW = Math.max(72, name.length * 7.4);
+    const statsW = stats ? stats.length * 6.1 : 0;
+    return Math.round(Math.min(300, Math.max(176, Math.max(nameW, statsW) + 44)));
+  }
+  if (kind === "file") {
+    return Math.round(Math.min(240, Math.max(128, name.length * 6.8 + 40)));
+  }
+  const base = 118;
+  const extra = Math.min(72, Math.max(0, (name.length - 10) * 6));
+  return base + extra;
 }
 
-function nodeWidthFor(label, kind) {
-  const base = kind === "dir" ? 148 : 118;
-  const extra = Math.min(72, Math.max(0, (String(label).length - 10) * 6));
-  return base + extra;
+function FolderIcon({ x, y }) {
+  return (
+    <g className="node-icon is-folder" transform={`translate(${x} ${y})`} aria-hidden="true">
+      <path
+        d="M1.25 4.1h4.1L6.7 5.85H12.75V12.5H1.25V4.1z"
+        fill="none"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+    </g>
+  );
+}
+
+function FileIcon({ x, y }) {
+  return (
+    <g className="node-icon is-file" transform={`translate(${x} ${y})`} aria-hidden="true">
+      <path
+        d="M3.1 1.4h4.4L11.6 5.5v7.1H3.1V1.4z"
+        fill="none"
+        strokeWidth="1.25"
+        strokeLinejoin="round"
+      />
+      <path d="M7.5 1.4V5.5h4.1" fill="none" strokeWidth="1.25" strokeLinejoin="round" />
+    </g>
+  );
 }
 
 function boundsFromLayout(layout, nodeSubset = null) {
@@ -83,6 +106,49 @@ function boundsFromLayout(layout, nodeSubset = null) {
   };
 }
 
+/** Reserved overlay space so the graph centers in the clear stage, not under chrome. */
+function chromeInsets(wrapEl) {
+  const fallback = { left: 28, right: 28, top: 28, bottom: 44 };
+  if (!wrapEl) return fallback;
+  const wr = wrapEl.getBoundingClientRect();
+  if (wr.width < 48 || wr.height < 48) return fallback;
+  let left = 20;
+  let right = 20;
+  let top = 16;
+  let bottom = 40;
+  const leftEl = wrapEl.querySelector(".graph-chrome, .gv-tools-tray");
+  const centerEl = wrapEl.querySelector(".gv-top-center");
+  const minimapEl = wrapEl.querySelector(".gv-minimap");
+  const bottomEl = wrapEl.querySelector(".gv-bottom-chrome");
+  if (leftEl) {
+    const r = leftEl.getBoundingClientRect();
+    if (r.width > 0) left = Math.max(left, r.right - wr.left + 14);
+  }
+  if (centerEl) {
+    const r = centerEl.getBoundingClientRect();
+    if (r.height > 0) top = Math.max(top, r.bottom - wr.top + 10);
+  }
+  if (minimapEl) {
+    const r = minimapEl.getBoundingClientRect();
+    if (r.width > 0) right = Math.max(right, wr.right - r.left + 14);
+    if (r.height > 0) top = Math.max(top, r.bottom - wr.top + 10);
+  }
+  if (bottomEl) {
+    const r = bottomEl.getBoundingClientRect();
+    if (r.height > 0) bottom = Math.max(bottom, wr.bottom - r.top + 10);
+  }
+  // Keep a usable frame if chrome is oversized.
+  if (left + right > wr.width * 0.72) {
+    left = Math.min(left, wr.width * 0.34);
+    right = Math.min(right, wr.width * 0.34);
+  }
+  if (top + bottom > wr.height * 0.72) {
+    top = Math.min(top, wr.height * 0.2);
+    bottom = Math.min(bottom, wr.height * 0.2);
+  }
+  return { left, right, top, bottom };
+}
+
 /** Frame world-space bounds inside the canvas (correctly handles non-zero minX/minY). */
 function fitCamera(layout, wrapEl, nodeSubset = null, opts = {}) {
   const minZoom = opts.minZoom ?? 0.06;
@@ -90,21 +156,24 @@ function fitCamera(layout, wrapEl, nodeSubset = null, opts = {}) {
   if (!wrapEl) return { zoom: 1, pan: { x: 40, y: 40 } };
   const w = wrapEl.clientWidth || wrapEl.getBoundingClientRect().width;
   const h = wrapEl.clientHeight || wrapEl.getBoundingClientRect().height;
-  if (w < 48 || h < 48) return { zoom: 1, pan: { x: 40, y: 40 } };
+  if (w < 48 || h < 48) return { zoom: 1, pan: { x: 40, y: 40 }, _tiny: true };
   const b = boundsFromLayout(layout, nodeSubset);
   if (!b) return { zoom: 1, pan: { x: 40, y: 40 } };
+  const inset = opts.insets || chromeInsets(wrapEl);
+  const frameW = Math.max(48, w - inset.left - inset.right);
+  const frameH = Math.max(48, h - inset.top - inset.bottom);
   const bw = Math.max(1, b.maxX - b.minX);
   const bh = Math.max(1, b.maxY - b.minY);
-  const padX = Math.min(48, Math.max(16, w * 0.03));
-  const padY = Math.min(48, Math.max(16, h * 0.03));
-  const scaleX = (w - padX * 2) / bw;
-  const scaleY = (h - padY * 2) / bh;
+  const padX = Math.min(36, Math.max(12, frameW * 0.03));
+  const padY = Math.min(36, Math.max(12, frameH * 0.03));
+  const scaleX = (frameW - padX * 2) / bw;
+  const scaleY = (frameH - padY * 2) / bh;
   const z = Math.min(maxZoom, Math.max(minZoom, Math.min(scaleX, scaleY)));
   return {
     zoom: z,
     pan: {
-      x: (w - bw * z) / 2 - b.minX * z,
-      y: (h - bh * z) / 2 - b.minY * z,
+      x: inset.left + (frameW - bw * z) / 2 - b.minX * z,
+      y: inset.top + (frameH - bh * z) / 2 - b.minY * z,
     },
   };
 }
@@ -115,16 +184,19 @@ function centerAtZoom(layout, wrapEl, zoom) {
   const w = wrapEl.clientWidth || wrapEl.getBoundingClientRect().width;
   const h = wrapEl.clientHeight || wrapEl.getBoundingClientRect().height;
   const z = clampPackZoom(zoom);
-  if (w < 48 || h < 48) return { zoom: z, pan: { x: 40, y: 40 } };
+  if (w < 48 || h < 48) return { zoom: z, pan: { x: 40, y: 40 }, _tiny: true };
   const b = boundsFromLayout(layout);
   if (!b) return { zoom: z, pan: { x: 40, y: 40 } };
+  const inset = chromeInsets(wrapEl);
+  const frameW = Math.max(48, w - inset.left - inset.right);
+  const frameH = Math.max(48, h - inset.top - inset.bottom);
   const bw = Math.max(1, b.maxX - b.minX);
   const bh = Math.max(1, b.maxY - b.minY);
   return {
     zoom: z,
     pan: {
-      x: (w - bw * z) / 2 - b.minX * z,
-      y: (h - bh * z) / 2 - b.minY * z,
+      x: inset.left + (frameW - bw * z) / 2 - b.minX * z,
+      y: inset.top + (frameH - bh * z) / 2 - b.minY * z,
     },
   };
 }
@@ -214,6 +286,8 @@ export default function GraphView({
   onSpacingXChange,
   onSpacingYChange,
   onMaxDepthChange,
+  onSaveLayoutPreset,
+  onResetLayoutPreset,
   onResetOverrides,
   onDock,
   showDock = false,
@@ -234,6 +308,8 @@ export default function GraphView({
   onExitToCurrentFile,
 }) {
   const wrapRef = useRef(null);
+  const targetLayoutRef = useRef(null);
+  const needsSizeFitRef = useRef(false);
   const [pan, setPan] = useState({ x: 40, y: 40 });
   const [zoom, setZoom] = useState(1);
   const panRef = useRef(pan);
@@ -255,6 +331,7 @@ export default function GraphView({
   const [graphHitIdx, setGraphHitIdx] = useState(0);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [layoutOpen, setLayoutOpen] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(true);
   const [hoveredPath, setHoveredPath] = useState(null);
   const graphSearchRef = useRef(null);
   const marqueeRef = useRef(null);
@@ -262,6 +339,7 @@ export default function GraphView({
   const displayNodesRef = useRef([]);
   const ignoreReleaseUntil = useRef(0);
   const nodePointerActive = useRef(false);
+  const pendingResetFit = useRef(false);
   const [displayNodes, setDisplayNodes] = useState([]);
   const [displayEdges, setDisplayEdges] = useState([]);
   const prevLayoutRef = useRef(null);
@@ -389,15 +467,22 @@ export default function GraphView({
     if (fitToWindowRef.current && onFitToWindowChangeRef.current) onFitToWindowChangeRef.current(false);
   }
 
-  function cameraForLayout(layout, { focusChanged = false, prev = null } = {}) {
+  function cameraForLayout(layout, { focusChanged = false, prev = null, structureChanged = false } = {}) {
     if (fitToWindowRef.current) {
-      return focusChanged || !prev
+      return focusChanged || structureChanged || !prev
         ? fitCamera(layout, wrapRef.current)
         : fitAfterStructuralChange(prev, layout, wrapRef.current);
     }
     if (packToFrameRef.current) {
-      // Pack is a layout lock; camera stays under user control (zoom/pan free).
+      // Pack keeps zoom in the pack band; on focus/structure change still re-center the nodes.
+      if (focusChanged || structureChanged) {
+        return centerAtZoom(layout, wrapRef.current, zoomRef.current);
+      }
       return { zoom: zoomRef.current, pan: { ...panRef.current } };
+    }
+    // Free camera: always frame the visible nodes when focus or graph membership changes.
+    if (focusChanged || structureChanged) {
+      return fitLegible(layout, wrapRef.current, focusRef.current);
     }
     return null;
   }
@@ -470,6 +555,8 @@ export default function GraphView({
     });
   }, [structuralGraph, tree, expanded, hidden, pageByPath, focusPath, maxDepthBelow, spacingX, spacingY]);
 
+  targetLayoutRef.current = targetLayout;
+
   const structuralKey = useMemo(
     () =>
       JSON.stringify({
@@ -514,16 +601,53 @@ export default function GraphView({
     cameraAnimRef.current = requestAnimationFrame(tick);
   }, []);
 
+  /** Pan so a node path sits in the clear viewport center (keeps current zoom). */
+  const centerOnPath = useCallback(
+    (path, { animate = true } = {}) => {
+      const el = wrapRef.current;
+      if (!el) return;
+      const layoutNodes = targetLayoutRef.current?.nodes || displayNodesRef.current || [];
+      const target =
+        layoutNodes.find((n) => n.role !== "exit" && (n.path ?? "") === (path ?? "")) ||
+        layoutNodes.find((n) => n.role === "focus");
+      if (!target) return;
+      const w = el.clientWidth || el.getBoundingClientRect().width;
+      const h = el.clientHeight || el.getBoundingClientRect().height;
+      if (w < 48 || h < 48) {
+        needsSizeFitRef.current = true;
+        return;
+      }
+      const z = zoomRef.current;
+      const inset = chromeInsets(el);
+      const frameW = Math.max(48, w - inset.left - inset.right);
+      const frameH = Math.max(48, h - inset.top - inset.bottom);
+      const cam = {
+        zoom: z,
+        pan: {
+          x: inset.left + frameW / 2 - (target.x + NODE_W / 2) * z,
+          y: inset.top + frameH / 2 - (target.y + NODE_H / 2) * z,
+        },
+      };
+      ignoreReleaseUntil.current = performance.now() + 220;
+      if (animate) animateCameraTo(cam, 280);
+      else {
+        setZoom(cam.zoom);
+        setPan(cam.pan);
+      }
+    },
+    [animateCameraTo]
+  );
+
   const applyFit = useCallback(
-    (animate = false, mode = "auto") => {
+    (animate = false, mode = "auto", { forceLayout = false } = {}) => {
       const run = () => {
-        const layoutNodes =
-          overrides && Object.keys(overrides).length
-            ? targetLayout.nodes.map((n) => {
-                const o = overrides[n.id];
-                return o ? { ...n, x: o.x, y: o.y } : n;
-              })
-            : targetLayout.nodes;
+        const useOverrides = !forceLayout && overrides && Object.keys(overrides).length;
+        const layoutNodes = useOverrides
+          ? targetLayout.nodes.map((n) => {
+              const o = overrides[n.id];
+              return o ? { ...n, x: o.x, y: o.y } : n;
+            })
+          : targetLayout.nodes;
         const layoutForCam =
           layoutNodes === targetLayout.nodes
             ? targetLayout
@@ -539,9 +663,10 @@ export default function GraphView({
           cam = fitLegible(layoutForCam, wrapRef.current, focusPath);
         } else {
           cam =
-            cameraForLayout(layoutForCam, { focusChanged: true }) ||
+            cameraForLayout(layoutForCam, { focusChanged: true, structureChanged: true }) ||
             fitLegible(layoutForCam, wrapRef.current, focusPath);
         }
+        if (cam?._tiny) needsSizeFitRef.current = true;
         if (animate) animateCameraTo(cam);
         else {
           setZoom(cam.zoom);
@@ -561,6 +686,12 @@ export default function GraphView({
 
     const focusChanged = focusRef.current !== focusPath;
     focusRef.current = focusPath;
+    const prevIds = new Set((prev?.nodes || []).map((n) => n.id));
+    const nextIds = next.nodes.map((n) => n.id);
+    const structureChanged =
+      !prev ||
+      prevIds.size !== nextIds.length ||
+      nextIds.some((id) => !prevIds.has(id));
 
     const applyOverrides = (nodes) =>
       nodes.map((n) => {
@@ -574,8 +705,9 @@ export default function GraphView({
       setDisplayEdges(edgesFor(nodes, next.edges));
       prevLayoutRef.current = next;
       const cam =
-        cameraForLayout(next, { focusChanged: true }) ||
+        cameraForLayout(next, { focusChanged: true, structureChanged: true }) ||
         fitLegible(next, wrapRef.current, focusPath);
+      if (cam?._tiny) needsSizeFitRef.current = true;
       setZoom(cam.zoom);
       setPan(cam.pan);
       didInitialFit.current = true;
@@ -604,11 +736,21 @@ export default function GraphView({
       });
 
     const duration = focusChanged ? ANIM_MS + 80 : ANIM_MS;
-    if (fitToWindowRef.current || packToFrameRef.current) {
+    // Always reframe when focus or visible membership changes. Pack / Fit / Window
+    // only change *how* we fit — they must not gate whether enter-directory recenters.
+    if (focusChanged || structureChanged || fitToWindowRef.current || packToFrameRef.current) {
       ignoreReleaseUntil.current = performance.now() + duration + 120;
       const fitNow = () => {
-        if (!fitToWindowRef.current && !packToFrameRef.current) return;
-        const cam = cameraForLayout(next, { focusChanged, prev });
+        if (
+          !focusChanged &&
+          !structureChanged &&
+          !fitToWindowRef.current &&
+          !packToFrameRef.current
+        ) {
+          return;
+        }
+        const cam = cameraForLayout(next, { focusChanged, prev, structureChanged });
+        if (cam?._tiny) needsSizeFitRef.current = true;
         if (cam) animateCameraTo(cam, duration);
       };
       requestAnimationFrame(() => requestAnimationFrame(fitNow));
@@ -679,6 +821,11 @@ export default function GraphView({
     if (!Object.keys(overrides).length) {
       // Reset / Pack-off: snap back to layout positions (overrides alone used to no-op here).
       setDisplayNodes(targetLayout.nodes.map((n) => ({ ...n, opacity: 1, scale: 1 })));
+      if (pendingResetFit.current) {
+        pendingResetFit.current = false;
+        ignoreReleaseUntil.current = performance.now() + 220;
+        applyFit(true, "legible", { forceLayout: true });
+      }
       return;
     }
     setDisplayNodes((nodes) =>
@@ -768,7 +915,7 @@ export default function GraphView({
       // Don't steal clicks from overlay UI (banner Back button, view panel, nav, search…)
       if (
         ev.target.closest(
-          ".node, .graph-chrome, .structural-banner, .structural-loading, .hint, .stage-meta-float, button, input, a, label, select"
+          ".node, .graph-chrome, .gv-top-center, .gv-minimap, .gv-tools-tray, .structural-banner, .structural-loading, .hint, .stage-meta-float, button, input, a, label, select"
         )
       ) {
         return;
@@ -937,10 +1084,27 @@ export default function GraphView({
   }, [overrides, onOverridesChange, multiSelected.size]);
 
   useEffect(() => {
-    const handler = (ev) => applyFit(true, ev?.detail?.mode || "auto");
+    const handler = (ev) => {
+      const mode = ev?.detail?.mode || "auto";
+      const path = ev?.detail?.path;
+      if (mode === "center" || (path != null && mode === "node")) {
+        // Wait for layout to settle, then frame the neighborhood (not a stale display node).
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            applyFit(true, "legible");
+            if (path != null && path !== "") {
+              // Fine-tune pan onto the selected path after legible zoom.
+              requestAnimationFrame(() => centerOnPath(path, { animate: true }));
+            }
+          });
+        });
+        return;
+      }
+      applyFit(true, mode);
+    };
     window.addEventListener("codebase-graph-fit", handler);
     return () => window.removeEventListener("codebase-graph-fit", handler);
-  }, [applyFit]);
+  }, [applyFit, centerOnPath]);
 
   useEffect(() => {
     if (!didInitialFit.current) return;
@@ -956,14 +1120,22 @@ export default function GraphView({
     let lastW = el.clientWidth;
     let lastH = el.clientHeight;
     const ro = new ResizeObserver(() => {
-      if (!fitToWindowRef.current && !packToFrameRef.current) return;
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
+      const wasTiny = lastW < 48 || lastH < 48;
       lastW = w;
       lastH = h;
       clearTimeout(timer);
       timer = setTimeout(() => {
+        if (w < 48 || h < 48) return;
+        // Recover from fits that ran before the canvas had a real size.
+        if (needsSizeFitRef.current || wasTiny) {
+          needsSizeFitRef.current = false;
+          ignoreReleaseUntil.current = performance.now() + 150;
+          applyFit(false, "legible");
+          return;
+        }
         if (!fitToWindowRef.current && !packToFrameRef.current) return;
         if (packToFrameRef.current) {
           const z = zoomRef.current;
@@ -986,7 +1158,7 @@ export default function GraphView({
       clearTimeout(timer);
       ro.disconnect();
     };
-  }, [applyFit, targetLayout.nodes, spacingX, spacingY, onSpacingXChange, onSpacingYChange]);
+  }, [applyFit, targetLayout.nodes, targetLayout.edges, onOverridesChange]);
 
   const truncate = (t, max = 18) => (t.length <= max ? t : `${t.slice(0, max - 1)}…`);
 
@@ -1098,9 +1270,13 @@ export default function GraphView({
               ? `Loading ${structuralGraph?.mode || "impact"} · ${structuralPendingPath || "…"}`
               : structuralError
                 ? `Failed · ${structuralError}`
-                : `${structuralGraph?.mode === "relations" ? "Relations view" : "Impact view"}${
-                    structuralGraph?.center ? ` · ${structuralGraph.center}` : ""
-                  }`}
+                : `${
+                    structuralGraph?.summary?.startsWith("Trace")
+                      ? "Trace view"
+                      : structuralGraph?.mode === "relations"
+                        ? "Relations view"
+                        : "Impact view"
+                  }${structuralGraph?.center ? ` · ${structuralGraph.center}` : ""}`}
           </span>
           <div className="structural-banner-actions">
             <button
@@ -1134,112 +1310,255 @@ export default function GraphView({
         </div>
       ) : null}
       <div className="graph-chrome">
-        <div className="graph-chrome-row">
-          <label className="graph-search">
-            <span className="graph-search-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
-            </span>
-            <input
-              ref={graphSearchRef}
-              type="search"
-              placeholder="Search graph…"
-              value={graphQuery}
-              onChange={(e) => setGraphQuery(e.target.value)}
-              onKeyDown={onGraphSearchKeyDown}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            {graphQuery.trim() && (
-              <span className="graph-search-meta">
-                {graphHits.length ? `${Math.min(graphHitIdx + 1, graphHits.length)}/${graphHits.length}` : "0"}
+        <div className={`gv-tools-tray${toolsExpanded ? " is-expanded" : ""}`}>
+          <div className="gv-tools-tray-head">
+            <label className="graph-search">
+              <span className="graph-search-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
               </span>
-            )}
-          </label>
-          <div className="graph-select-bar" aria-label="Navigate and select">
+              <input
+                ref={graphSearchRef}
+                type="search"
+                placeholder="Add files to graph…"
+                value={graphQuery}
+                onChange={(e) => setGraphQuery(e.target.value)}
+                onKeyDown={onGraphSearchKeyDown}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              {graphQuery.trim() && (
+                <span className="graph-search-meta">
+                  {graphHits.length ? `${Math.min(graphHitIdx + 1, graphHits.length)}/${graphHits.length}` : "0"}
+                </span>
+              )}
+            </label>
             <button
               type="button"
-              className="gv-nav-btn"
-              disabled={!focusPath}
-              onClick={() => onFocus(parentPath(focusPath) ?? "")}
-              title="Focus parent directory"
-              aria-label="Up"
+              className="gv-tools-fold"
+              onClick={() => setToolsExpanded((v) => !v)}
+              aria-expanded={toolsExpanded}
+              title={toolsExpanded ? "Fold graph tools" : "Expand graph tools"}
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M8 12.5V4M4.5 7.5 8 4l3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span>Up</span>
+              <span aria-hidden="true">{toolsExpanded ? "▾" : "▸"}</span>
+              Tools
             </button>
-            <button
-              type="button"
-              className="gv-nav-btn"
-              onClick={() => onFocusRoot?.()}
-              title="Focus repository root"
-              aria-label="Root"
-            >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M2.5 7.5 8 2.5l5.5 5M4 7v5.5h3V10h2v2.5h3V7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span>Root</span>
-            </button>
-            <span className="graph-nav-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className={`gv-nav-btn${selectMode ? " is-active" : ""}`}
-              onClick={() => setSelectMode((v) => !v)}
-              title="Drag a box to select nodes (or hold Shift while dragging)"
-              aria-pressed={selectMode}
-              aria-label="Select"
-            >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M3 5.5V3h2.5M10.5 3H13v2.5M13 10.5V13h-2.5M5.5 13H3v-2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                <path d="m7 9 1.2 3L9.5 9.5 12.5 8 9.5 6.5 8.2 3.5 7 6.5 4 8z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-              </svg>
-              <span>Select</span>
-            </button>
-            {showDock ? (
-              <>
-                <span className="graph-nav-sep" aria-hidden="true" />
+          </div>
+          {toolsExpanded ? (
+            <div className="gv-tools-tray-body">
+              <div className="graph-select-bar" aria-label="Navigate and select">
                 <button
                   type="button"
                   className="gv-nav-btn"
-                  onClick={() => onDock?.()}
-                  title="Put this graph into a workspace pane"
-                  aria-label="Dock"
+                  disabled={!focusPath}
+                  onClick={() => onFocus(parentPath(focusPath) ?? "")}
+                  title="Focus parent directory"
+                  aria-label="Up"
                 >
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <rect x="2.5" y="3" width="11" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
-                    <path d="M10 3v10" stroke="currentColor" strokeWidth="1.4" />
+                    <path d="M8 12.5V4M4.5 7.5 8 4l3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <span>Dock</span>
+                  <span>Up</span>
                 </button>
-              </>
-            ) : null}
-            {multiSelected.size > 0 && (
-              <>
-                <span className="graph-select-count">{multiSelected.size}</span>
-                <button type="button" className="gv-nav-btn is-active" onClick={hideMultiSelected} title="Hide selected (H)">
-                  Hide
+                <button
+                  type="button"
+                  className="gv-nav-btn"
+                  onClick={() => onFocusRoot?.()}
+                  title="Focus repository root"
+                  aria-label="Root"
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M2.5 7.5 8 2.5l5.5 5M4 7v5.5h3V10h2v2.5h3V7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>Root</span>
                 </button>
-                <button type="button" className="gv-nav-btn" onClick={() => setMultiSelected(new Set())}>
-                  Clear
+                <span className="graph-nav-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`gv-nav-btn${selectMode ? " is-active" : ""}`}
+                  onClick={() => setSelectMode((v) => !v)}
+                  title="Drag a box to select nodes (or hold Shift while dragging)"
+                  aria-pressed={selectMode}
+                  aria-label="Select"
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M3 5.5V3h2.5M10.5 3H13v2.5M13 10.5V13h-2.5M5.5 13H3v-2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    <path d="m7 9 1.2 3L9.5 9.5 12.5 8 9.5 6.5 8.2 3.5 7 6.5 4 8z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+                  </svg>
+                  <span>Select</span>
                 </button>
-              </>
-            )}
-            {hiddenList.length > 0 && (
-              <button
-                type="button"
-                className={`gv-nav-btn${hiddenOpen ? " is-active" : ""}`}
-                onClick={() => setHiddenOpen((v) => !v)}
-                aria-expanded={hiddenOpen}
-                title="Show hidden nodes"
-              >
-                Hidden ({hiddenList.length})
-              </button>
-            )}
-          </div>
+                {multiSelected.size > 0 && (
+                  <>
+                    <span className="graph-select-count">{multiSelected.size}</span>
+                    <button type="button" className="gv-nav-btn is-active" onClick={hideMultiSelected} title="Hide selected (H)">
+                      Hide
+                    </button>
+                    <button type="button" className="gv-nav-btn" onClick={() => setMultiSelected(new Set())}>
+                      Clear
+                    </button>
+                  </>
+                )}
+                {hiddenList.length > 0 && (
+                  <button
+                    type="button"
+                    className={`gv-nav-btn${hiddenOpen ? " is-active" : ""}`}
+                    onClick={() => setHiddenOpen((v) => !v)}
+                    aria-expanded={hiddenOpen}
+                    title="Show hidden nodes"
+                  >
+                    Hidden ({hiddenList.length})
+                  </button>
+                )}
+              </div>
+              <div className="gv-toolbar" role="toolbar" aria-label="Graph tools">
+                <div className="gv-tool-group">
+                  <button
+                    type="button"
+                    className={`gv-tool-btn${packToFrame ? " is-active" : ""}`}
+                    onClick={() => onPackToFrameChange?.(!packToFrame)}
+                    title="Pack layout into the frame (stays on until toggled off)"
+                    aria-pressed={packToFrame}
+                  >
+                    Pack
+                  </button>
+                  <button
+                    type="button"
+                    className="gv-tool-btn"
+                    onClick={() => {
+                      if (fitToWindow) onFitToWindowChange?.(false);
+                      ignoreReleaseUntil.current = performance.now() + 220;
+                      applyFit(true, "legible");
+                    }}
+                    title="One-shot: readable zoom"
+                  >
+                    Fit
+                  </button>
+                  <button
+                    type="button"
+                    className="gv-tool-btn"
+                    onClick={() => {
+                      if (fitToWindow) onFitToWindowChange?.(false);
+                      ignoreReleaseUntil.current = performance.now() + 220;
+                      applyFit(true, "window");
+                    }}
+                    title="One-shot: fit entire graph in the window"
+                  >
+                    Window
+                  </button>
+                </div>
+                <div className="gv-layout-wrap">
+                  <button
+                    type="button"
+                    className={`gv-tool-btn gv-tool-layout${layoutOpen ? " is-active" : ""}`}
+                    onClick={() => setLayoutOpen((v) => !v)}
+                    aria-expanded={layoutOpen}
+                    title="Layout spacing"
+                  >
+                    Layout
+                  </button>
+                  {layoutOpen ? (
+                    <div className="gv-layout-popover" role="dialog" aria-label="Layout">
+                      <div className="gv-layout-popover-head">
+                        <strong>Layout</strong>
+                        <span className="ov-muted">tree</span>
+                      </div>
+                      <label className="gv-inline" title="Horizontal spacing">
+                        <span>Stretch</span>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="6"
+                          step="0.1"
+                          value={spacingX}
+                          onChange={(e) => onSpacingXChange?.(Number(e.target.value))}
+                        />
+                        <span className="gv-field-val">{spacingX.toFixed(1)}</span>
+                      </label>
+                      <label className="gv-inline" title="Vertical spacing">
+                        <span>Rank gap</span>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="5"
+                          step="0.1"
+                          value={spacingY}
+                          onChange={(e) => onSpacingYChange?.(Number(e.target.value))}
+                        />
+                        <span className="gv-field-val">{spacingY.toFixed(1)}</span>
+                      </label>
+                      <label className="gv-inline" title="Depth rows">
+                        <span>Rows</span>
+                        <input
+                          type="range"
+                          min="1"
+                          max="6"
+                          step="1"
+                          value={maxDepthBelow}
+                          onChange={(e) => onMaxDepthChange?.(Number(e.target.value))}
+                        />
+                        <span className="gv-field-val">{maxDepthBelow}</span>
+                      </label>
+                      <div className="gv-layout-popover-foot">
+                        <button
+                          type="button"
+                          className="gv-tool-btn"
+                          onClick={() => onSaveLayoutPreset?.()}
+                          title="Save spacing as default"
+                        >
+                          Save preset
+                        </button>
+                        <button
+                          type="button"
+                          className="gv-link-btn"
+                          onClick={() => {
+                            if (packToFrame) onPackToFrameChange?.(false);
+                            if (fitToWindow) onFitToWindowChange?.(false);
+                            onResetLayoutPreset?.();
+                            pendingResetFit.current = true;
+                            ignoreReleaseUntil.current = performance.now() + 220;
+                            onResetOverrides?.();
+                            if (!overrides || !Object.keys(overrides).length) {
+                              pendingResetFit.current = false;
+                              applyFit(true, "legible", { forceLayout: true });
+                            }
+                          }}
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+                <div className="gv-tool-group gv-zoom-group">
+                  <button
+                    type="button"
+                    className="gv-tool-btn"
+                    aria-label="Zoom out"
+                    onClick={() => {
+                      const next = Math.max(0.15, Math.round((zoomRef.current - 0.01) * 100) / 100);
+                      setZoom(next);
+                    }}
+                  >
+                    −
+                  </button>
+                  <span className="gv-zoom-label">{Math.round(zoom * 100)}%</span>
+                  <button
+                    type="button"
+                    className="gv-tool-btn"
+                    aria-label="Zoom in"
+                    onClick={() => {
+                      const next = Math.min(2.5, Math.round((zoomRef.current + 0.01) * 100) / 100);
+                      setZoom(next);
+                    }}
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
         {hiddenOpen && hiddenList.length > 0 && (
           <div className="graph-hidden-panel">
@@ -1407,15 +1726,25 @@ export default function GraphView({
             else if (n.structRole === "test") sub = "test";
             else if (n.kind === "dir") {
               if (n.role === "parent-stub") sub = "up";
-              else sub = `${n.counts?.dirs ?? 0}·${n.counts?.files ?? 0}`;
+              else sub = formatDirStats(n.counts);
             } else if (n.kind === "more") sub = "more";
 
             const scale = n.scale ?? 1;
             const opacity = n.opacity ?? 1;
             const label = n.path === "" ? rootName : n.name;
-            const nw = nodeWidthFor(label, n.kind);
+            const nw = nodeWidthFor(label, n.kind, sub);
             const nh = n.kind === "file" ? 36 : NODE_H;
-            const lang = n.kind === "file" ? langFromName(n.name) : "";
+            const rx = n.kind === "dir" ? 10 : n.kind === "more" ? 8 : 6;
+            const fileLang = n.kind === "file" ? langFromName(n.name) : "";
+            const dirLangs = n.kind === "dir" && Array.isArray(n.langs) ? n.langs : null;
+            const hasLangBar = Boolean(fileLang || (dirLangs && dirLangs.length));
+            const barW = 6;
+            const contentX = hasLangBar ? 14 : 10;
+            const clipId = `node-clip-${String(n.id).replace(/[^a-zA-Z0-9_-]/g) || "x"}${n.role === "exit" ? "-e" : ""}`;
+            const showFolderIcon = n.kind === "dir" && n.role !== "exit";
+            const showFileIcon = n.kind === "file";
+            const iconSize = 14;
+            const labelMax = Math.max(8, Math.floor((nw - contentX - iconSize - 16) / (n.kind === "file" ? 6.4 : 7)));
 
             return (
               <g
@@ -1441,6 +1770,7 @@ export default function GraphView({
                       if (structuralGraph) {
                         const segs = (n.path || "").split("/").filter(Boolean);
                         onSelect(n.path ?? "", segs, "file");
+                        centerOnPath(n.path ?? "");
                         return;
                       }
                       if (n.role === "parent-stub") {
@@ -1449,6 +1779,7 @@ export default function GraphView({
                         return;
                       }
                       onSelect(n.path, n.segments, n.kind);
+                      centerOnPath(n.path ?? "");
                     },
                     onDoubleClick: () => {
                       if (structuralGraph) {
@@ -1475,18 +1806,51 @@ export default function GraphView({
                   }
                 }}
               >
-                <rect
-                  className="node-rect"
-                  width={nw}
-                  height={nh}
-                  rx={n.kind === "dir" ? 10 : n.kind === "more" ? 8 : 4}
-                />
-                {lang ? <rect className={`node-lang is-${lang}`} x={0} y={0} width={3} height={nh} rx={1} /> : null}
-                <text className="node-label" x={nw / 2 + (lang ? 2 : 0)} y={n.kind === "file" ? 22 : 20} textAnchor="middle">
-                  {truncate(label, n.kind === "file" ? 22 : 18)}
+                <defs>
+                  <clipPath id={clipId}>
+                    <rect width={nw} height={nh} rx={rx} ry={rx} />
+                  </clipPath>
+                </defs>
+                <rect className="node-rect" width={nw} height={nh} rx={rx} ry={rx} />
+                {hasLangBar ? (
+                  <g className="node-lang-stack" clipPath={`url(#${clipId})`}>
+                    {fileLang ? (
+                      <rect className={`node-lang is-${fileLang}`} x={0} y={0} width={barW} height={nh} />
+                    ) : null}
+                    {dirLangs?.length
+                      ? (() => {
+                          let y = 0;
+                          return dirLangs.map((seg) => {
+                            const h = Math.max(1, (seg.pct / 100) * nh);
+                            const el = (
+                              <rect
+                                key={seg.lang}
+                                className={`node-lang is-${seg.lang}`}
+                                x={0}
+                                y={y}
+                                width={barW}
+                                height={h}
+                              />
+                            );
+                            y += h;
+                            return el;
+                          });
+                        })()
+                      : null}
+                  </g>
+                ) : null}
+                {showFolderIcon ? <FolderIcon x={contentX} y={sub ? 9 : (nh - iconSize) / 2} /> : null}
+                {showFileIcon ? <FileIcon x={contentX} y={(nh - iconSize) / 2} /> : null}
+                <text
+                  className="node-label"
+                  x={contentX + (showFolderIcon || showFileIcon ? iconSize + 6 : 0)}
+                  y={n.kind === "file" || !sub ? nh / 2 + 4 : 22}
+                  textAnchor="start"
+                >
+                  {truncate(label, labelMax)}
                 </text>
                 {sub && n.kind !== "file" ? (
-                  <text className="node-sub" x={nw / 2} y={36} textAnchor="middle">
+                  <text className="node-sub" x={contentX} y={38} textAnchor="start">
                     {sub}
                   </text>
                 ) : null}
@@ -1496,147 +1860,76 @@ export default function GraphView({
         </g>
       </svg>
 
-      <div className="gv-minimap" aria-hidden="true">
-        <svg viewBox="0 0 120 80" preserveAspectRatio="xMidYMid meet">
-          {(() => {
-            const nodes = displayNodes.filter((n) => n.role !== "exit");
-            if (!nodes.length) return null;
-            let minX = Infinity;
-            let minY = Infinity;
-            let maxX = -Infinity;
-            let maxY = -Infinity;
-            for (const n of nodes) {
-              minX = Math.min(minX, n.x);
-              minY = Math.min(minY, n.y);
-              maxX = Math.max(maxX, n.x + NODE_W);
-              maxY = Math.max(maxY, n.y + NODE_H);
-            }
-            const bw = Math.max(1, maxX - minX);
-            const bh = Math.max(1, maxY - minY);
-            const pad = 6;
-            const sx = (120 - pad * 2) / bw;
-            const sy = (80 - pad * 2) / bh;
-            const s = Math.min(sx, sy);
-            return nodes.map((n) => {
-              const selected =
-                n.path === selectedPath || (n.path === "" && selectedPath === "");
-              return (
-                <rect
-                  key={`mm-${n.id}`}
-                  className={`gv-minimap-node${n.kind === "dir" ? " is-dir" : ""}${selected ? " is-selected" : ""}`}
-                  x={pad + (n.x - minX) * s}
-                  y={pad + (n.y - minY) * s}
-                  width={Math.max(2, NODE_W * s * 0.85)}
-                  height={Math.max(2, NODE_H * s * 0.7)}
-                  rx={1}
-                />
-              );
-            });
-          })()}
-        </svg>
+      <div className="gv-top-center">
+        <div className="gv-focus-chip" title={focusPath || rootName}>
+          <span className="gv-focus-chip-icon" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <circle cx="8" cy="8" r="2.2" fill="currentColor" />
+              <circle cx="8" cy="8" r="5.2" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </span>
+          <strong className="gv-focus-chip-name">
+            {focusPath ? focusPath.split("/").filter(Boolean).pop() : rootName}
+          </strong>
+          <span className="gv-focus-chip-meta">
+            {displayNodes.filter((n) => n.role !== "exit").length} nodes · depth {maxDepthBelow}
+          </span>
+        </div>
+        <div className="gv-legend" aria-hidden="true">
+          <span className="gv-legend-item">
+            <span className="gv-legend-swatch gv-legend-width" />
+            width = contents
+          </span>
+          <span className="gv-legend-sep" />
+          <span className="gv-legend-item">
+            <span className="gv-legend-swatch gv-legend-lang" />
+            language
+          </span>
+        </div>
       </div>
 
-      <div className="gv-bottom-chrome">
-        <div className="gv-toolbar" role="toolbar" aria-label="Graph tools">
-          <button
-            type="button"
-            className={`gv-tool-btn${packToFrame ? " is-active" : ""}`}
-            onClick={() => onPackToFrameChange?.(!packToFrame)}
-            title="Pack layout into the frame (stays on until toggled off)"
-            aria-pressed={packToFrame}
-          >
-            Pack
-          </button>
-          <button
-            type="button"
-            className="gv-tool-btn"
-            onClick={() => {
-              if (fitToWindow) onFitToWindowChange?.(false);
-              ignoreReleaseUntil.current = performance.now() + 220;
-              applyFit(true, "legible");
-            }}
-            title="One-shot: readable zoom"
-          >
-            Fit
-          </button>
-          <button
-            type="button"
-            className="gv-tool-btn"
-            onClick={() => {
-              if (fitToWindow) onFitToWindowChange?.(false);
-              ignoreReleaseUntil.current = performance.now() + 220;
-              applyFit(true, "window");
-            }}
-            title="One-shot: fit entire graph in the window"
-          >
-            Window
-          </button>
-          <div className="gv-layout-wrap">
-            <button
-              type="button"
-              className={`gv-tool-btn${layoutOpen ? " is-active" : ""}`}
-              onClick={() => setLayoutOpen((v) => !v)}
-              aria-expanded={layoutOpen}
-              title="Layout spacing"
-            >
-              Layout
-            </button>
-            {layoutOpen ? (
-              <div className="gv-layout-popover" role="dialog" aria-label="Layout">
-                <label className="gv-inline" title="Horizontal spacing">
-                  <span>Stretch</span>
-                  <input
-                    type="range"
-                    min="0.5"
-                    max="6"
-                    step="0.1"
-                    value={spacingX}
-                    onChange={(e) => onSpacingXChange?.(Number(e.target.value))}
+      <div className="gv-minimap" aria-hidden="true">
+          <svg viewBox="0 0 120 80" preserveAspectRatio="xMidYMid meet">
+            {(() => {
+              const nodes = displayNodes.filter((n) => n.role !== "exit");
+              if (!nodes.length) return null;
+              let minX = Infinity;
+              let minY = Infinity;
+              let maxX = -Infinity;
+              let maxY = -Infinity;
+              for (const n of nodes) {
+                minX = Math.min(minX, n.x);
+                minY = Math.min(minY, n.y);
+                maxX = Math.max(maxX, n.x + NODE_W);
+                maxY = Math.max(maxY, n.y + NODE_H);
+              }
+              const bw = Math.max(1, maxX - minX);
+              const bh = Math.max(1, maxY - minY);
+              const pad = 10;
+              const sx = (120 - pad * 2) / bw;
+              const sy = (80 - pad * 2) / bh;
+              const s = Math.min(sx, sy);
+              return nodes.map((n) => {
+                const selected =
+                  n.path === selectedPath || (n.path === "" && selectedPath === "");
+                return (
+                  <rect
+                    key={`mm-${n.id}`}
+                    className={`gv-minimap-node${n.kind === "dir" ? " is-dir" : ""}${selected ? " is-selected" : ""}`}
+                    x={pad + (n.x - minX) * s}
+                    y={pad + (n.y - minY) * s}
+                    width={Math.max(2, NODE_W * s * 0.85)}
+                    height={Math.max(2, NODE_H * s * 0.7)}
+                    rx={1}
                   />
-                  <span className="gv-field-val">{spacingX.toFixed(1)}</span>
-                </label>
-                <label className="gv-inline" title="Vertical spacing">
-                  <span>Rank</span>
-                  <input
-                    type="range"
-                    min="0.5"
-                    max="5"
-                    step="0.1"
-                    value={spacingY}
-                    onChange={(e) => onSpacingYChange?.(Number(e.target.value))}
-                  />
-                  <span className="gv-field-val">{spacingY.toFixed(1)}</span>
-                </label>
-                <label className="gv-inline" title="Depth rows">
-                  <span>Rows</span>
-                  <input
-                    type="range"
-                    min="1"
-                    max="6"
-                    step="1"
-                    value={maxDepthBelow}
-                    onChange={(e) => onMaxDepthChange?.(Number(e.target.value))}
-                  />
-                  <span className="gv-field-val">{maxDepthBelow}</span>
-                </label>
-              </div>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            className="gv-tool-btn"
-            onClick={() => {
-              if (packToFrame) onPackToFrameChange?.(false);
-              if (fitToWindow) onFitToWindowChange?.(false);
-              onResetOverrides?.();
-              ignoreReleaseUntil.current = performance.now() + 220;
-              applyFit(true, "legible");
-            }}
-            title="Clear packed/dragged positions and restore layout"
-          >
-            Reset
-          </button>
+                );
+              });
+            })()}
+          </svg>
         </div>
+
+      <div className="gv-bottom-chrome">
         <div className="gv-status">
           <span>
             {structuralGraph

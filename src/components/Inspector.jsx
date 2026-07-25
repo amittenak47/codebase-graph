@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import { childCounts, findNode } from "../graph/layout";
-import { fetchFile, saveFile, saveNotes, saveChats } from "../api";
+import { fetchFile, saveFile, saveNotes } from "../api";
 import {
   languageFromPath,
   notesForPath,
@@ -14,8 +14,102 @@ import AiChatPanel from "./AiChatPanel";
 import CrgInsightPanels from "./CrgInsightPanels";
 import CrgSymbolOverview from "./CrgSymbolOverview";
 import FileOutline from "./FileOutline";
+import OverviewDashboard from "./OverviewDashboard";
+import NotesPanel from "./NotesPanel";
+import PathNoteReference from "./PathNoteReference";
 
-const RESIZE_DRAG_PX = 6;
+const RESIZE_DRAG_PX = 4;
+const INSPECTOR_MIN_W = 320;
+const INSPECTOR_MAX_W = 1600;
+
+function clampInspectorWidth(w) {
+  const max = Math.min(INSPECTOR_MAX_W, Math.max(420, Math.floor(window.innerWidth * 0.8)));
+  return Math.min(max, Math.max(INSPECTOR_MIN_W, Math.round(w)));
+}
+
+function IconFocus() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.2" fill="currentColor" />
+      <circle cx="8" cy="8" r="5.2" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function IconExpandChildren() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3.5 6h9M8 3.5v5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M4 10.5h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconCollapseChildren() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3.5 6h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M4 10.5h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconBookmark({ filled = false }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4.5 3.5h7a1 1 0 0 1 1 1v8.2l-3.5-2.2-3.5 2.2V4.5a1 1 0 0 1 1-1z"
+        fill={filled ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function IconEye() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 8s2.2-3.5 5.5-3.5S13.5 8 13.5 8s-2.2 3.5-5.5 3.5S2.5 8 2.5 8z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+      />
+      <circle cx="8" cy="8" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+    </svg>
+  );
+}
+
+function IconHide() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 8s2.2-3.5 5.5-3.5S13.5 8 13.5 8s-2.2 3.5-5.5 3.5S2.5 8 2.5 8z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+      />
+      <circle cx="8" cy="8" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M4 12 12 4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconOpenWorkspace() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.5" y="4" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M5.5 4V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M6.5 8.5h3M8 7v3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 export default function Inspector({
   tree,
@@ -52,6 +146,8 @@ export default function Inspector({
   onJumpToFile,
   onOpenSymbolPath,
   onShowTraceOnGraph,
+  pendingFocusSymbol = null,
+  onPendingFocusSymbolConsumed,
 }) {
   const node = selectedSegments ? findNode(tree, selectedSegments) : tree;
   const displayName =
@@ -60,8 +156,14 @@ export default function Inspector({
       : node?.name || selectedPath.split("/").pop();
   const kind = selectedKind || node?.kind || "dir";
   const counts = kind === "dir" && node ? childCounts(node) : null;
-  const pathLabel = selectedPath === "" || selectedPath == null ? rootName : selectedPath;
+  const pathParent = useMemo(() => {
+    if (!selectedPath || selectedPath === "") return "";
+    const slash = selectedPath.lastIndexOf("/");
+    if (slash < 0) return "";
+    return `${selectedPath.slice(0, slash + 1)}`;
+  }, [selectedPath]);
   const isHidden = selectedPath && hidden.has(selectedPath);
+  const isDirExpanded = expanded.has(selectedPath ?? "");
   const filePath = kind === "file" ? selectedPath : null;
 
   const [tab, setTab] = useState("overview");
@@ -104,21 +206,32 @@ export default function Inspector({
       clearEdgeListeners();
 
       const startX = ev.clientX;
-      const startW = width ?? 440;
+      const startW = width ?? 560;
       const pointerId = ev.pointerId;
+      const target = ev.currentTarget;
+
+      try {
+        target.setPointerCapture?.(pointerId);
+      } catch {
+        /* ignore */
+      }
 
       const onMove = (e) => {
         if (e.pointerId !== pointerId) return;
         const dx = startX - e.clientX;
-        if (Math.abs(dx) < RESIZE_DRAG_PX) return;
+        if (Math.abs(dx) < RESIZE_DRAG_PX && !didDragEdgeRef.current) return;
         didDragEdgeRef.current = true;
         e.preventDefault();
-        const max = Math.max(360, Math.floor(window.innerWidth * 0.62));
-        onWidthChange?.(Math.min(max, Math.max(280, startW + dx)));
+        onWidthChange?.(clampInspectorWidth(startW + dx));
       };
 
       const onUp = (e) => {
         if (e.pointerId !== pointerId) return;
+        try {
+          target.releasePointerCapture?.(pointerId);
+        } catch {
+          /* ignore */
+        }
         clearEdgeListeners();
       };
 
@@ -130,11 +243,16 @@ export default function Inspector({
     [collapsed, width, onWidthChange, clearEdgeListeners]
   );
 
-  const onEdgeClick = useCallback(() => {
+  const onEdgeClick = useCallback((ev) => {
     if (didDragEdgeRef.current) {
       didDragEdgeRef.current = false;
+      ev.preventDefault();
       return;
     }
+    // Single click does not collapse — use the header control or double-click.
+  }, []);
+
+  const onEdgeDoubleClick = useCallback(() => {
     onCollapsedChange?.(true);
   }, [onCollapsedChange]);
 
@@ -217,11 +335,6 @@ export default function Inspector({
   async function persistNotes(next) {
     await saveNotes(next);
     onNotesChange(next);
-  }
-
-  async function persistChats(next) {
-    await saveChats(next);
-    onChatsChange(next);
   }
 
   async function handleSavePathNote() {
@@ -461,128 +574,132 @@ export default function Inspector({
         className="inspector-collapse-edge"
         onPointerDown={onEdgePointerDown}
         onClick={onEdgeClick}
+        onDoubleClick={onEdgeDoubleClick}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onCollapsedChange?.(true);
           }
         }}
-        title="Drag to resize · click to collapse"
-        aria-label="Resize or collapse inspector"
+        title="Drag to resize · double-click to collapse"
+        aria-label="Resize inspector"
       >
-        <span className="collapse-edge-label">Collapse</span>
+        <span className="collapse-edge-grip" aria-hidden>
+          <span />
+          <span />
+        </span>
+        <span className="collapse-edge-label">Resize</span>
       </button>
       <div className="inspector-panel">
         <div className="inspector-header ide-header">
           <div className="ide-header-top">
-            <p className="inspector-lede detail-path">{pathLabel}</p>
-          </div>
-          <div className="detail-name-wrap">
-            <h3
-              className="detail-name"
-              tabIndex={0}
-              title="Double-click to fill Search paths"
-              onDoubleClick={() => {
-                if (selectedPath == null) return;
-                onJumpToFile?.(selectedPath, displayName, kind);
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-                if (selectedPath == null) return;
-                onJumpToFile?.(selectedPath, displayName, kind);
-              }}
-            >
-              {displayName}
-            </h3>
-            <div className="detail-meta-tip" role="tooltip">
-              <div className="detail-meta-grid">
-                <span className="detail-meta-key">Type</span>
-                <span className="detail-meta-val">{kind}</span>
-                {counts && (
-                  <>
-                    <span className="detail-meta-key">Children</span>
-                    <span className="detail-meta-val">{counts.total}</span>
-                    <span className="detail-meta-key">Dirs</span>
-                    <span className="detail-meta-val">{counts.dirs}</span>
-                    <span className="detail-meta-key">Files</span>
-                    <span className="detail-meta-val">{counts.files}</span>
-                  </>
-                )}
-                {isDirty && (
-                  <>
-                    <span className="detail-meta-key">Diff</span>
-                    <span className="detail-meta-val is-warn">unsaved</span>
-                  </>
-                )}
-                {pathNote && (
-                  <>
-                    <span className="detail-meta-key">Note</span>
-                    <span className="detail-meta-val">yes</span>
-                  </>
-                )}
-                {selections.length > 0 && (
-                  <>
-                    <span className="detail-meta-key">Line notes</span>
-                    <span className="detail-meta-val">{selections.length}</span>
-                  </>
-                )}
+            <div className="detail-name-wrap">
+              <div className="detail-name-row">
+                <h3
+                  className="detail-name"
+                  tabIndex={0}
+                  title="Double-click to fill Search paths"
+                  aria-label={pathParent ? `${pathParent}${displayName}` : displayName}
+                  onDoubleClick={() => {
+                    if (selectedPath == null) return;
+                    onJumpToFile?.(selectedPath, displayName, kind);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+                    if (selectedPath == null) return;
+                    onJumpToFile?.(selectedPath, displayName, kind);
+                  }}
+                >
+                  {pathParent ? (
+                    <span className="detail-path-prefix">{pathParent}</span>
+                  ) : null}<span className="detail-name-text">{displayName}</span>
+                </h3>
+                <button
+                  type="button"
+                  className={`ide-header-btn ide-bookmark-btn${isBookmarked ? " is-bookmarked" : ""}`}
+                  onClick={onToggleBookmark}
+                  title={isBookmarked ? "Remove bookmark" : "Bookmark for quick access"}
+                  aria-label={isBookmarked ? "Remove bookmark" : "Bookmark for quick access"}
+                  aria-pressed={isBookmarked}
+                >
+                  <IconBookmark filled={isBookmarked} />
+                </button>
+              </div>
+              <div className="detail-meta-tip" role="tooltip">
+                <div className="detail-meta-grid">
+                  <span className="detail-meta-key">Type</span>
+                  <span className="detail-meta-val">{kind}</span>
+                  {counts && (
+                    <>
+                      <span className="detail-meta-key">Children</span>
+                      <span className="detail-meta-val">{counts.total}</span>
+                      <span className="detail-meta-key">Dirs</span>
+                      <span className="detail-meta-val">{counts.dirs}</span>
+                      <span className="detail-meta-key">Files</span>
+                      <span className="detail-meta-val">{counts.files}</span>
+                    </>
+                  )}
+                  {isDirty && (
+                    <>
+                      <span className="detail-meta-key">Diff</span>
+                      <span className="detail-meta-val is-warn">unsaved</span>
+                    </>
+                  )}
+                  {pathNote && (
+                    <>
+                      <span className="detail-meta-key">Note</span>
+                      <span className="detail-meta-val">yes</span>
+                    </>
+                  )}
+                  {selections.length > 0 && (
+                    <>
+                      <span className="detail-meta-key">Line notes</span>
+                      <span className="detail-meta-val">{selections.length}</span>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-
-          <div className="inspector-actions">
-            <div className="btn-row">
+            <div className="ide-header-actions">
               {kind === "dir" && (
                 <>
                   <button
                     type="button"
-                    className="btn btn-primary"
+                    className="ide-header-btn"
                     onClick={() => {
                       onFocus?.(selectedPath ?? "");
                       onToggleExpand(selectedPath ?? "", true);
                     }}
+                    title="Focus here"
+                    aria-label="Focus here"
                   >
-                    Focus here
+                    <IconFocus />
                   </button>
                   <button
                     type="button"
-                    className="btn btn-secondary"
+                    className="ide-header-btn"
                     onClick={() => onToggleExpand(selectedPath ?? "")}
+                    title={isDirExpanded ? "Collapse children" : "Expand children"}
+                    aria-label={isDirExpanded ? "Collapse children" : "Expand children"}
                   >
-                    {expanded.has(selectedPath ?? "") ? "Collapse children" : "Expand children"}
+                    {isDirExpanded ? <IconCollapseChildren /> : <IconExpandChildren />}
                   </button>
                 </>
               )}
-              {selectedPath !== "" && selectedPath != null && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => (isHidden ? onUnhide(selectedPath) : onHide(selectedPath))}
-                >
-                  {isHidden ? "Unhide" : "Hide"}
-                </button>
-              )}
               <button
                 type="button"
-                className={`btn${isBookmarked ? " btn-primary" : " btn-secondary"}`}
-                onClick={onToggleBookmark}
-                title={isBookmarked ? "Remove bookmark" : "Bookmark for quick access"}
+                className="inspector-collapse-btn"
+                onClick={() => onCollapsedChange?.(true)}
+                title="Collapse inspector"
+                aria-label="Collapse inspector"
               >
-                {isBookmarked ? "Bookmarked" : "Bookmark"}
+                »
               </button>
-              {kind === "file" && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => onOpenInWorkspace?.(selectedPath)}
-                >
-                  Open in workspace
-                </button>
-              )}
             </div>
           </div>
 
-          <div className="ide-tabs" role="tablist">
+          <div className="ide-tabs-bar">
+            <div className="ide-tabs" role="tablist">
             <button
               type="button"
               role="tab"
@@ -631,20 +748,55 @@ export default function Inspector({
             >
               AI
             </button>
+            </div>
+            <div className="ide-tabs-actions">
+              {selectedPath !== "" && selectedPath != null && (
+                <button
+                  type="button"
+                  className={`ide-header-btn${isHidden ? " is-active" : ""}`}
+                  onClick={() => (isHidden ? onUnhide(selectedPath) : onHide(selectedPath))}
+                  title={isHidden ? "Unhide" : "Hide"}
+                  aria-label={isHidden ? "Unhide" : "Hide"}
+                >
+                  {isHidden ? <IconEye /> : <IconHide />}
+                </button>
+              )}
+              {kind === "file" && (
+                <button
+                  type="button"
+                  className="ide-header-btn"
+                  onClick={() => onOpenInWorkspace?.(selectedPath)}
+                  title="Open in workspace"
+                  aria-label="Open in workspace"
+                >
+                  <IconOpenWorkspace />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
         <div className="inspector-body ide-body">
           {tab === "overview" && (
-            <div className="ide-pane">
+            <div className="ide-pane ide-overview-pane">
+              <OverviewDashboard
+                tree={tree}
+                path={selectedPath ?? ""}
+                kind={kind}
+                rootName={rootName}
+                rootPath={rootPath}
+                onAsk={() => setTab("ai")}
+                onOpenPath={(p) => {
+                  if (p) onSelectPath?.(p);
+                }}
+              />
+              <PathNoteReference
+                path={selectedPath ?? ""}
+                pathNote={pathNote}
+                onOpenNotes={() => setTab("notes")}
+              />
               {kind === "file" ? (
                 <>
-                  {pathNote?.body && (
-                    <div className="note-card">
-                      <h3>{pathNote.title || "Note"}</h3>
-                      <p>{pathNote.body}</p>
-                    </div>
-                  )}
                   {isImagePath(filePath) ? (
                     <div className="media-preview">
                       <img
@@ -657,6 +809,11 @@ export default function Inspector({
                   ) : (
                     <CrgSymbolOverview
                       path={filePath}
+                      graphMode={graphMode}
+                      structuralOriginFocus={structuralOriginFocus}
+                      rootName={rootName}
+                      focusSymbol={pendingFocusSymbol}
+                      onFocusSymbolConsumed={onPendingFocusSymbolConsumed}
                       onRevealInCode={(e) => {
                         setTab("code");
                         setTimeout(() => revealSelection(outlineToSelection(e)), 50);
@@ -665,6 +822,8 @@ export default function Inspector({
                       onPinToAi={pinOutlineToAi}
                       onOpenSymbol={(sym) => onOpenSymbolPath?.(sym)}
                       onShowTraceOnGraph={onShowTraceOnGraph}
+                      onExitToOrigin={onExitToOrigin}
+                      onExitToCurrentFile={onExitToCurrentFile}
                     />
                   )}
                   {enableFileOutline && !isImagePath(filePath) ? (
@@ -702,20 +861,7 @@ export default function Inspector({
                     </>
                   )}
                 </>
-              ) : (
-                <>
-                  <p className="muted">
-                    Focus this directory in the graph, or select a file to open Overview (CRG
-                    function blocks + Trace).
-                  </p>
-                  {pathNote?.body && (
-                    <div className="note-card">
-                      <h3>{pathNote.title || "Note"}</h3>
-                      <p>{pathNote.body}</p>
-                    </div>
-                  )}
-                </>
-              )}
+              ) : null}
             </div>
           )}
 
@@ -877,89 +1023,16 @@ export default function Inspector({
 
           {tab === "notes" && (
             <div className="ide-pane">
-              <p className="section-label">Path note</p>
-              <label className="field">
-                <span>Title</span>
-                <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Short title" />
-              </label>
-              <label className="field">
-                <span>Body</span>
-                <textarea
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  rows={4}
-                  placeholder="Explanation for this path…"
-                />
-              </label>
-              <div className="btn-row">
-                <button type="button" className="btn btn-primary" onClick={handleSavePathNote}>
-                  Save path note
-                </button>
-                {noteStatus && <span className="status-msg">{noteStatus}</span>}
-              </div>
-
-              {kind === "file" && (
-                <>
-                  <p className="section-label">Selection note</p>
-                  {selection ? (
-                    <>
-                      <p className="muted">
-                        L{selection.startLine}–{selection.endLine}
-                        {selection.text
-                          ? ` · “${selection.text.slice(0, 80)}${selection.text.length > 80 ? "…" : ""}”`
-                          : ""}
-                      </p>
-                      <label className="field">
-                        <span>Title</span>
-                        <input value={selTitle} onChange={(e) => setSelTitle(e.target.value)} />
-                      </label>
-                      <label className="field">
-                        <span>Body</span>
-                        <textarea value={selBody} onChange={(e) => setSelBody(e.target.value)} rows={3} />
-                      </label>
-                      <div className="btn-row">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() => handleSaveSelectionNote()}
-                        >
-                          Save selection note
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="muted">Select text in the Code tab (or right-click → Pin to notes).</p>
-                  )}
-
-                  {selections.length > 0 && (
-                    <>
-                      <p className="section-label">Saved line notes</p>
-                      <ul className="sel-note-list">
-                        {selections.map((s) => (
-                          <li key={s.key}>
-                            <div className="sel-note-row">
-                              <button type="button" className="sel-note-item" onClick={() => revealSelection(s)}>
-                                <span className="sel-range">
-                                  L{s.startLine}–{s.endLine}
-                                </span>
-                                <span className="sel-title">{s.title || "Note"}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                onClick={() => handleDeleteNote(s.key)}
-                              >
-                                Delete
-                              </button>
-                            </div>
-                            {s.body && <p className="sel-body">{s.body}</p>}
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  )}
-                </>
-              )}
+              <NotesPanel
+                path={selectedPath ?? ""}
+                kind={kind}
+                displayName={displayName}
+                rootName={rootName}
+                notes={notes}
+                onNotesChange={onNotesChange}
+                selection={selection}
+                onRevealSelection={revealSelection}
+              />
             </div>
           )}
 
@@ -969,10 +1042,9 @@ export default function Inspector({
                 path={filePath || selectedPath || ""}
                 fileContent={kind === "file" ? fileContent : ""}
                 chats={chats}
-                onChatsChange={persistChats}
+                onChatsChange={onChatsChange}
                 pendingPin={pendingAiPin}
                 onPendingPinConsumed={() => setPendingAiPin(null)}
-                onOpenSettings={onOpenSettings}
               />
             </div>
           )}

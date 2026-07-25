@@ -34,7 +34,7 @@ npm install
 npm run dev
 ```
 
-Open the URL Vite prints (usually http://127.0.0.1:5173). In **Settings → Structural backend**, click **Build graph** (first build of a huge monorepo can take minutes).
+Open the URL Vite prints (usually http://127.0.0.1:5173). In **Settings → Structural backend**, click **Build graph** (first build of a huge monorepo can take minutes). Optional: **Semantic backend** (CRG Embed or claude-context) and **Serena** refine — see [`docs/MULTI_BACKEND.md`](docs/MULTI_BACKEND.md).
 
 ### Production-style
 
@@ -46,13 +46,15 @@ python server.py
 
 ## Usage
 
+Short day-to-day reference: [`docs/USAGE.md`](docs/USAGE.md). Multi-backend setup: [`docs/MULTI_BACKEND.md`](docs/MULTI_BACKEND.md).
+
 - **Double-click** a directory to **focus** it — the graph compacts to that subtree (parent stub + children), so deep navigation stays readable.
 - **Drag nodes** to rearrange; use **Stretch** / **Depth** sliders to space the layout; **Reset positions** clears manual placement.
-- **Drag** the background to pan; **scroll** to zoom; **Auto-fit** keeps expands framed; **Up** / **Root** change focus.
+- **Drag** the background to pan; **scroll** to zoom; **Pack** frames the view; **Up** / **Root** change focus.
 - **Hide** / **Unhide** from the inspector (or Unhide all in the toolbar).
 - **Impact / Relations** tabs (files) — CRG blast radius, callers, callees, tests.
 - **AI** — chats can include a short CRG structural blurb for the active file.
-- **Notes** — edit title/body and Save note (writes `notes.json` via the API).
+- **Notes** — edit title/body and Save note (SQLite via the API).
 - **Files** — when a file is selected, view/edit contents and Save file (writes into the scanned repo root from `data.json`).
 
 ## API
@@ -76,7 +78,7 @@ Paths are sandboxed to `root_path` in `data.json`.
 
 ## Later (deferred)
 
-claude-context (semantic search), Serena (LSP edits), CodeGraph as Settings alternate, RPG/ZeroRepo Plan mode — see `docs/MULTI_GRAPH_INTEGRATION.draft.md`.
+claude-context (semantic), Serena (LSP refine), CodeGraph as CRG alternate, RPG/ZeroRepo Plan mode — see [`docs/MULTI_BACKEND.md`](docs/MULTI_BACKEND.md).
 
 ## Layout modes for the tool itself
 

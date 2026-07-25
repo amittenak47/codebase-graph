@@ -1,6 +1,10 @@
 data.json
-chats.json
+backends.json
 notes.json
+notes.db
+notes.db-wal
+notes.db-shm
+chats.json
 __pycache__/
 *.pyc
 .DS_Store

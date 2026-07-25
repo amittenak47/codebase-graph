@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import FilePane from "./FilePane";
 import GraphPane from "./GraphPane";
+import AssistantPane from "./AssistantPane";
 
 const MIME = "application/x-codebase-path";
 const MAX_SLOTS = 4;
@@ -16,8 +17,10 @@ export default function FileWorkspace({
   onOpenInInspector,
   onDropPath,
   onPlaceGraph,
+  onPlaceAssistant,
   onToggleSpanRow,
   renderGraph,
+  assistantProps = null,
 }) {
   const [colSplit, setColSplit] = useState(50);
   const [rowSplit, setRowSplit] = useState(50);
@@ -141,6 +144,19 @@ export default function FileWorkspace({
                   >
                     Place graph
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onPlaceAssistant?.(slot.index)}
+                    disabled={panes.some((p) => p.kind === "assistant")}
+                    title={
+                      panes.some((p) => p.kind === "assistant")
+                        ? "Ask & Notes already in workspace"
+                        : "Place Ask & Notes in this pane"
+                    }
+                  >
+                    Place Ask/Notes
+                  </button>
                 </div>
               </div>
             );
@@ -169,6 +185,31 @@ export default function FileWorkspace({
                 >
                   {renderGraph?.()}
                 </GraphPane>
+              </div>
+            );
+          }
+
+          if (pane.kind === "assistant") {
+            return (
+              <div
+                key={pane.id}
+                className={`workspace-slot${pane.id === activeId ? " is-active" : ""}${dropOver === i ? " is-drop-target" : ""}`}
+                style={spanStyle}
+                data-drop-slot={i}
+                onDragOver={(ev) => handleDragOver(ev, i)}
+                onDragLeave={() => setDropOver(null)}
+                onDrop={(ev) => handleDrop(ev, i)}
+              >
+                <AssistantPane
+                  active={pane.id === activeId}
+                  spanRow={!!pane.spanRow}
+                  subTab={pane.subTab || "ask"}
+                  onActivate={() => onActivate(pane.id)}
+                  onClose={() => onClose(pane.id)}
+                  onToggleSpanRow={() => onToggleSpanRow?.(pane.id)}
+                  {...(assistantProps || {})}
+                  onSubTabChange={(t) => assistantProps?.onSubTabChange?.(pane.id, t)}
+                />
               </div>
             );
           }

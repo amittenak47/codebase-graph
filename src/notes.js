@@ -95,3 +95,31 @@ export function notesForPath(notes, path) {
   selections.sort((a, b) => a.startLine - b.startLine);
   return { pathNote, selections };
 }
+
+/** Human-readable target for the path-note editor. */
+export function noteScopeLabel(path, displayName, rootName = "Repository") {
+  if (!path) return rootName || "Repository root";
+  return displayName || path.split("/").pop() || path;
+}
+
+/** Short helper line under the Path note heading. */
+export function noteScopeDescription(path, kind, displayName, rootName = "Repository") {
+  const label = noteScopeLabel(path, displayName, rootName);
+  if (!path) {
+    return `Document ${label}. Saving updates Overview; History keeps every past version.`;
+  }
+  const kindWord = kind === "file" ? "file" : "folder";
+  return `Document this ${kindWord} (${label}). Saving updates Overview; History keeps every past version.`;
+}
+
+/** Default placeholder copy when the note fields are empty. */
+export function defaultNotePlaceholders(path, kind, displayName, rootName = "Repository") {
+  const title = noteScopeLabel(path, displayName, rootName);
+  const noun = !path ? "repository" : kind === "file" ? "file" : "folder";
+  const body = `Purpose — what this ${noun} is for
+
+Contents — key modules or entry points
+
+Related — paths, docs, or tickets`;
+  return { title, body };
+}
