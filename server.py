@@ -691,6 +691,7 @@ class Handler(BaseHTTPRequestHandler):
                         transcripts_dir=payload.get("transcriptsDir") or payload.get("transcripts_dir"),
                         limit=limit,
                         path=path_key,
+                        root=ROOT,
                     )
                 elif source == "langsmith":
                     ls = backends_config.load_backends().get("langsmith") or {}

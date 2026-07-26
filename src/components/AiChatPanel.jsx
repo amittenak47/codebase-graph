@@ -27,12 +27,14 @@ import { loadUiSettings } from "../uiSettings";
 import ChatMessageList from "./ChatMessageList";
 import ModelPicker from "./ModelPicker";
 
-function TraceBlock({ trace }) {
+function TraceBlock({ trace, hideTools = false }) {
   const [open, setOpen] = useState(false);
   if (!trace || typeof trace !== "object") return null;
-  const tools = Array.isArray(trace.tool_calls) ? trace.tool_calls : [];
+  // Inline Tool · rows already cover Cursor tool_calls — don't dump them twice.
+  const tools = hideTools ? [] : Array.isArray(trace.tool_calls) ? trace.tool_calls : [];
   const runs = Array.isArray(trace.runs) ? trace.runs : [];
-  if (!tools.length && !runs.length && !trace.raw) return null;
+  const raw = hideTools ? null : trace.raw;
+  if (!tools.length && !runs.length && !raw) return null;
   return (
     <div className="ai-trace">
       <button type="button" className="btn btn-ghost btn-sm ai-trace-toggle" onClick={() => setOpen((v) => !v)}>
@@ -55,7 +57,7 @@ function TraceBlock({ trace }) {
           {runs.length ? (
             <pre className="ai-trace-runs">{JSON.stringify(runs, null, 2)}</pre>
           ) : null}
-          {trace.raw ? <pre className="ai-trace-runs">{JSON.stringify(trace.raw, null, 2)}</pre> : null}
+          {raw ? <pre className="ai-trace-runs">{JSON.stringify(raw, null, 2)}</pre> : null}
         </div>
       ) : null}
     </div>
@@ -69,10 +71,14 @@ export default function AiChatPanel({
   onChatsChange,
   pendingPin,
   onPendingPinConsumed,
+  rootPath = "",
 }) {
   const pathKey = path ?? "";
   const isRepoRoot = pathKey === "";
-  const threads = useMemo(() => visibleThreads(chats, pathKey), [chats, pathKey]);
+  const threads = useMemo(
+    () => visibleThreads(chats, pathKey, rootPath),
+    [chats, pathKey, rootPath]
+  );
   const [sourceFilter, setSourceFilter] = useState("all");
   const filteredThreads = useMemo(
     () => filterThreads(threads, sourceFilter),
@@ -371,13 +377,12 @@ export default function AiChatPanel({
             type="button"
             className="btn btn-ghost btn-sm"
             disabled={busy}
-            title="Import Cursor agent transcripts into repo-root threads (shown in every AI tab)"
+            title="Import Cursor agent transcripts for this graph repo only"
             onClick={async () => {
               setBusy(true);
               setError("");
               try {
-                // Always import to root so Cursor threads are shared across AI tabs.
-                const res = await importChats({ source: "cursor", path: "", limit: 15 });
+                const res = await importChats({ source: "cursor", path: "", limit: 30 });
                 if (res.chats) onChatsChange?.(res.chats);
                 if (!res.ok) setError(res.error || "Import failed");
                 else setError("");
@@ -392,9 +397,11 @@ export default function AiChatPanel({
           </button>
         </div>
         {isRepoRoot ? (
-          <p className="muted ai-root-hint">Repo-root threads. Cursor imports appear in every AI tab.</p>
+          <p className="muted ai-root-hint">
+            Threads for this graph repo. Cursor imports match the scanned root only.
+          </p>
         ) : (
-          <p className="muted ai-root-hint">File threads + shared Cursor imports from repo root.</p>
+          <p className="muted ai-root-hint">File threads + Cursor imports for this graph repo.</p>
         )}
         <div className="ai-filter-row" role="toolbar" aria-label="Filter threads by source">
           {THREAD_FILTERS.map((f) => (

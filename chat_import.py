@@ -27,6 +27,70 @@ _TS_RE = re.compile(r"<timestamp>\s*(.*?)\s*</timestamp>", re.I | re.S)
 _QUERY_RE = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.I | re.S)
 
 
+def path_to_cursor_slug(path: str | Path) -> str:
+    """Encode an absolute path the way Cursor names ~/.cursor/projects/<slug>."""
+    raw = str(Path(path).expanduser().resolve()).replace("\\", "/")
+    while "//" in raw:
+        raw = raw.replace("//", "/")
+    if len(raw) >= 2 and raw[1] == ":":
+        raw = raw[0].lower() + raw[2:]
+    raw = raw.lstrip("/")
+    return raw.replace("/", "-")
+
+
+def cursor_transcript_dirs_for_root(root: str | Path) -> list[Path]:
+    """Return agent-transcripts dirs under ~/.cursor/projects that belong to root."""
+    slug = path_to_cursor_slug(root)
+    if not slug:
+        return []
+    projects = Path.home() / ".cursor" / "projects"
+    if not projects.is_dir():
+        return []
+    found: list[Path] = []
+    exact = projects / slug / "agent-transcripts"
+    if exact.is_dir():
+        found.append(exact)
+    # Also accept an exact slug folder that only differs by case (Windows).
+    if not found:
+        for proj in projects.iterdir():
+            if not proj.is_dir():
+                continue
+            if proj.name.lower() == slug.lower():
+                cand = proj / "agent-transcripts"
+                if cand.is_dir():
+                    found.append(cand)
+                    break
+    return found
+
+
+def _external_id_matches_slug(external_id: str, slug: str) -> bool:
+    if not external_id or not slug:
+        return False
+    norm = external_id.replace("\\", "/")
+    marker = f"/projects/{slug}/"
+    return marker in norm or norm.rstrip("/").endswith(f"/projects/{slug}")
+
+
+def _thread_belongs_to_root(thread: dict[str, Any], root: str | Path) -> bool:
+    """True if a Cursor thread was imported from this graph repo's project."""
+    if not isinstance(thread, dict):
+        return False
+    if thread.get("source") != "cursor":
+        return True
+    slug = path_to_cursor_slug(root)
+    repo = thread.get("repoRoot")
+    if isinstance(repo, str) and repo.strip():
+        if path_to_cursor_slug(repo) == slug:
+            return True
+    proj = thread.get("cursorProject")
+    if isinstance(proj, str) and proj.strip() and proj.lower() == slug.lower():
+        return True
+    eid = thread.get("externalId")
+    if isinstance(eid, str) and _external_id_matches_slug(eid, slug):
+        return True
+    return False
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -209,7 +273,13 @@ def _event_to_messages(ev: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _parse_transcript_jsonl(path: Path, *, external_id: str) -> dict[str, Any] | None:
+def _parse_transcript_jsonl(
+    path: Path,
+    *,
+    external_id: str,
+    repo_root: str | None = None,
+    cursor_project: str | None = None,
+) -> dict[str, Any] | None:
     messages: list[dict[str, Any]] = []
     title = path.stem[:80]
     first_user = ""
@@ -256,7 +326,7 @@ def _parse_transcript_jsonl(path: Path, *, external_id: str) -> dict[str, Any] |
         # Keep title readable; timestamp shown separately in the UI.
         display_title = title
 
-    return {
+    out = {
         "id": _new_id(),
         "title": display_title or "Imported Cursor thread",
         "source": "cursor",
@@ -274,6 +344,11 @@ def _parse_transcript_jsonl(path: Path, *, external_id: str) -> dict[str, Any] |
             ],
         },
     }
+    if repo_root:
+        out["repoRoot"] = repo_root
+    if cursor_project:
+        out["cursorProject"] = cursor_project
+    return out
 
 
 def import_cursor(
@@ -281,12 +356,45 @@ def import_cursor(
     transcripts_dir: str | None = None,
     limit: int = 20,
     path: str = "",
+    root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Import Cursor JSONL transcripts into chats byPath[path] (default repo-root "")."""
+    """Import Cursor JSONL transcripts for the graph repo into chats byPath[path].
+
+    When ``root`` is set (the scanned graph root), only ~/.cursor/projects/<slug>/
+    agent-transcripts for that path are scanned — not other Cursor workspaces.
+    """
+    repo_root_str: str | None = None
+    cursor_project: str | None = None
+    if root:
+        try:
+            repo_root_str = str(Path(root).expanduser().resolve())
+        except OSError:
+            repo_root_str = str(root)
+        cursor_project = path_to_cursor_slug(repo_root_str)
+
     roots: list[Path] = []
     if transcripts_dir:
         roots.append(Path(transcripts_dir).expanduser())
+    elif root:
+        roots = cursor_transcript_dirs_for_root(root)
+        if not roots:
+            return {
+                "ok": False,
+                "error": (
+                    f"No Cursor agent-transcripts found for this repo "
+                    f"({cursor_project or repo_root_str}). Open the folder in Cursor first."
+                ),
+                "imported": 0,
+                "updated": 0,
+                "skipped": 0,
+                "removed": 0,
+                "path": path if isinstance(path, str) else "",
+                "root": repo_root_str,
+                "cursorProject": cursor_project,
+                "scanned": 0,
+            }
     else:
+        # Legacy fallback: newest projects (avoid when a graph root is known).
         cursor_projects = Path.home() / ".cursor" / "projects"
         if cursor_projects.is_dir():
             for proj in sorted(cursor_projects.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -295,11 +403,12 @@ def import_cursor(
                     roots.append(cand)
                     if len(roots) >= 5:
                         break
+
     files: list[Path] = []
-    for root in roots:
-        if not root.is_dir():
+    for root_dir in roots:
+        if not root_dir.is_dir():
             continue
-        for p in sorted(root.rglob("*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True):
+        for p in sorted(root_dir.rglob("*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True):
             files.append(p)
             if len(files) >= limit:
                 break
@@ -313,12 +422,33 @@ def import_cursor(
     imported = 0
     skipped = 0
     updated = 0
+    removed = 0
+
+    # Drop previously imported Cursor threads that belong to other repos.
+    if repo_root_str:
+        kept: list[dict[str, Any]] = []
+        for t in threads:
+            if not isinstance(t, dict):
+                continue
+            if t.get("source") == "cursor" and not _thread_belongs_to_root(t, repo_root_str):
+                removed += 1
+                continue
+            kept.append(t)
+        threads = kept
+        chats["byPath"][path_key] = threads
+        known = _all_external_ids(chats)
+
     for fp in files[:limit]:
         try:
             eid = f"cursor:{fp.resolve().as_posix()}"
         except OSError:
             eid = f"cursor:{fp.as_posix()}"
-        thread = _parse_transcript_jsonl(fp, external_id=eid)
+        thread = _parse_transcript_jsonl(
+            fp,
+            external_id=eid,
+            repo_root=repo_root_str,
+            cursor_project=cursor_project,
+        )
         if not thread:
             continue
         if eid in known:
@@ -348,7 +478,10 @@ def import_cursor(
         "imported": imported,
         "updated": updated,
         "skipped": skipped,
+        "removed": removed,
         "path": path_key,
+        "root": repo_root_str,
+        "cursorProject": cursor_project,
         "chats": chats,
         "scanned": len(files),
     }

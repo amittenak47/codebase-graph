@@ -1165,6 +1165,7 @@ export default function Inspector({
                 onChatsChange={onChatsChange}
                 pendingPin={pendingAiPin}
                 onPendingPinConsumed={() => setPendingAiPin(null)}
+                rootPath={rootPath}
               />
             </div>
           )}

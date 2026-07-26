@@ -3,6 +3,14 @@ import { DiffEditor } from "@monaco-editor/react";
 import { fetchGithubBranches, fetchGithubDiff, fetchGithubStatus, syncGithub } from "../api";
 import MarkdownBody from "./MarkdownBody";
 
+const FILTERS = [
+  { id: "all", label: "All" },
+  { id: "pr", label: "PRs" },
+  { id: "issue", label: "Issues" },
+  { id: "open", label: "Open" },
+  { id: "closed", label: "Closed" },
+];
+
 function githubNotesFrom(notes = {}) {
   return Object.entries(notes)
     .filter(([k, v]) => k.startsWith("gh:") && v && typeof v === "object")
@@ -112,142 +120,187 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
     }
   }
 
+  const statusText = status?.remote || (status?.ok ? "gh ready" : status?.hint || status?.error || "");
+
   return (
     <div className="gh-panel">
-      <div className="gh-toolbar">
-        <button type="button" className="btn btn-primary btn-sm" onClick={handleSync} disabled={busy}>
-          Sync GitHub
-        </button>
-        <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter">
-          <option value="all">All</option>
-          <option value="pr">PRs</option>
-          <option value="issue">Issues</option>
-          <option value="open">Open</option>
-          <option value="closed">Closed</option>
-        </select>
-        <span className="muted gh-status">
-          {status?.remote || (status?.ok ? "gh ready" : status?.hint || status?.error || "…")}
-        </span>
-      </div>
-      {msg ? <p className="field-hint">{msg}</p> : null}
-
-      <div className="gh-layout">
-        <ul className="gh-list">
-          {!filtered.length ? <li className="muted">No GitHub notes yet — Sync.</li> : null}
-          {filtered.map(({ key, note }) => (
-            <li key={key}>
-              <button
-                type="button"
-                className={`gh-list-item${selected?.key === key ? " is-active" : ""}`}
-                onClick={() => setSelectedKey(key)}
-              >
-                <span className="gh-list-title">{note.title || key}</span>
-                <span className="gh-list-meta">
-                  <span className={`gh-badge is-${note.github?.state || "unknown"}`}>
-                    {note.github?.state || "?"}
-                  </span>
-                  {note.github?.base || note.github?.head ? (
-                    <span className="gh-branch-badges">
-                      {note.github.base ? <span className="gh-badge">{note.github.base}</span> : null}
-                      {note.github.head ? <span className="gh-badge is-head">← {note.github.head}</span> : null}
-                    </span>
-                  ) : null}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-
-        <div className="gh-detail">
-          {!selected ? (
-            <p className="muted">Select a PR or issue.</p>
-          ) : (
-            <>
-              <div className="gh-detail-head">
-                <h3>{selected.note.title}</h3>
-                {selected.note.github?.url ? (
-                  <a href={selected.note.github.url} target="_blank" rel="noreferrer">
-                    Open on GitHub
-                  </a>
-                ) : null}
-              </div>
-              <div className="gh-summary">
-                <MarkdownBody source={selected.note.body || ""} />
-              </div>
-              <h4 className="gh-section-title">Thread</h4>
-              <ul className="gh-thread">
-                {(selected.note.github?.thread || []).map((c, i) => (
-                  <li key={i} className="gh-thread-item">
-                    <div className="gh-thread-meta">
-                      <strong>{c.author || "unknown"}</strong>
-                      <span className="muted">{c.at || ""}</span>
-                    </div>
-                    <MarkdownBody source={c.body || ""} />
-                  </li>
-                ))}
-                {!(selected.note.github?.thread || []).length ? (
-                  <li className="muted">No comments.</li>
-                ) : null}
-              </ul>
-              <h4 className="gh-section-title">Files (read-only)</h4>
-              <ul className="gh-files">
-                {files.map((f, i) => (
-                  <li key={`${f.path}-${i}`}>
-                    <button
-                      type="button"
-                      className={i === fileIdx ? "is-active" : ""}
-                      onClick={() => setFileIdx(i)}
-                    >
-                      {f.path || "(file)"}{" "}
-                      <span className="muted">
-                        {f.status} +{f.additions ?? "?"} −{f.deletions ?? "?"}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-                {!files.length ? <li className="muted">No file patches on this note.</li> : null}
-              </ul>
-              {activeFile?.patch ? (
-                <div className="monaco-wrap gh-diff">
-                  <DiffEditor
-                    height="280px"
-                    theme={theme}
-                    language="plaintext"
-                    original={sides.original}
-                    modified={sides.modified}
-                    options={{
-                      readOnly: true,
-                      renderSideBySide: true,
-                      minimap: { enabled: false },
-                      scrollBeyondLastLine: false,
-                    }}
-                  />
-                </div>
-              ) : activeFile ? (
-                <p className="muted">No patch text for this file.</p>
-              ) : null}
-            </>
-          )}
+      <fieldset className="field-group gh-sync-group">
+        <legend>Sync</legend>
+        <p className="settings-box-lede">
+          Pull open PRs and issues into knowledge notes via GitHub CLI. Diffs stay read-only.
+        </p>
+        <div className="btn-row gh-toolbar">
+          <button type="button" className="btn btn-primary" onClick={handleSync} disabled={busy}>
+            {busy ? "Working…" : "Sync GitHub"}
+          </button>
+          {status?.ok && statusText ? <span className="muted gh-status">{statusText}</span> : null}
         </div>
-      </div>
+        {!status?.ok && status ? (
+          <p className="field-hint">
+            {status.hint || status.error || "Install GitHub CLI (gh) and run gh auth login."}
+          </p>
+        ) : null}
+        {msg ? <p className="field-hint">{msg}</p> : null}
+      </fieldset>
 
-      <div className="gh-branch-compare">
-        <h4 className="gh-section-title">Branch tip vs HEAD (patch only)</h4>
+      <fieldset className="field-group gh-browse-group">
+        <legend>PRs &amp; issues</legend>
+        <div className="gh-filter-row" role="toolbar" aria-label="Filter GitHub notes">
+          {FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`ai-filter-chip${filter === f.id ? " is-active" : ""}`}
+              onClick={() => setFilter(f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="gh-layout">
+          <div className="gh-list-wrap">
+            <ul className="gh-list">
+              {!filtered.length ? (
+                <li className="gh-empty muted">No GitHub notes yet — Sync to import.</li>
+              ) : null}
+              {filtered.map(({ key, note }) => (
+                <li key={key}>
+                  <button
+                    type="button"
+                    className={`gh-list-item${selected?.key === key ? " is-active" : ""}`}
+                    onClick={() => setSelectedKey(key)}
+                  >
+                    <span className="gh-list-title">{note.title || key}</span>
+                    <span className="gh-list-meta">
+                      <span className={`gh-badge is-${note.github?.state || "unknown"}`}>
+                        {note.github?.state || "?"}
+                      </span>
+                      {note.kind === "github-pr" ? <span className="gh-badge">PR</span> : null}
+                      {note.kind === "github-issue" ? <span className="gh-badge">Issue</span> : null}
+                      {note.github?.base || note.github?.head ? (
+                        <span className="gh-branch-badges">
+                          {note.github.base ? <span className="gh-badge">{note.github.base}</span> : null}
+                          {note.github.head ? (
+                            <span className="gh-badge is-head">← {note.github.head}</span>
+                          ) : null}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="gh-detail">
+            {!selected ? (
+              <div className="gh-empty-detail muted">
+                <strong>Select a PR or issue</strong>
+                <span>Thread, summary, and file patches appear here.</span>
+              </div>
+            ) : (
+              <>
+                <div className="gh-detail-head">
+                  <h3>{selected.note.title}</h3>
+                  {selected.note.github?.url ? (
+                    <a className="gh-ext-link" href={selected.note.github.url} target="_blank" rel="noreferrer">
+                      Open on GitHub
+                    </a>
+                  ) : null}
+                </div>
+                <div className="gh-summary">
+                  <MarkdownBody source={selected.note.body || ""} />
+                </div>
+                <h4 className="gh-section-title">Thread</h4>
+                <ul className="gh-thread">
+                  {(selected.note.github?.thread || []).map((c, i) => (
+                    <li key={i} className="gh-thread-item">
+                      <div className="gh-thread-meta">
+                        <strong>{c.author || "unknown"}</strong>
+                        <span className="muted">{c.at || ""}</span>
+                      </div>
+                      <MarkdownBody source={c.body || ""} />
+                    </li>
+                  ))}
+                  {!(selected.note.github?.thread || []).length ? (
+                    <li className="gh-empty muted">No comments.</li>
+                  ) : null}
+                </ul>
+                <h4 className="gh-section-title">Files (read-only)</h4>
+                <ul className="gh-files">
+                  {files.map((f, i) => (
+                    <li key={`${f.path}-${i}`}>
+                      <button
+                        type="button"
+                        className={i === fileIdx ? "is-active" : ""}
+                        onClick={() => setFileIdx(i)}
+                      >
+                        {f.path || "(file)"}{" "}
+                        <span className="muted">
+                          {f.status} +{f.additions ?? "?"} −{f.deletions ?? "?"}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                  {!files.length ? <li className="gh-empty muted">No file patches on this note.</li> : null}
+                </ul>
+                {activeFile?.patch ? (
+                  <div className="monaco-wrap gh-diff">
+                    <DiffEditor
+                      height="280px"
+                      theme={theme}
+                      language="plaintext"
+                      original={sides.original}
+                      modified={sides.modified}
+                      options={{
+                        readOnly: true,
+                        renderSideBySide: true,
+                        minimap: { enabled: false },
+                        scrollBeyondLastLine: false,
+                      }}
+                    />
+                  </div>
+                ) : activeFile ? (
+                  <p className="muted">No patch text for this file.</p>
+                ) : null}
+              </>
+            )}
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset className="field-group gh-branch-compare">
+        <legend>Branch tip vs HEAD</legend>
+        <p className="settings-box-lede">Compare a remote branch tip to HEAD (patch metadata only — does not swap the graph).</p>
         <div className="btn-row">
-          <select value={branchRef} onChange={(e) => setBranchRef(e.target.value)} aria-label="Branch">
-            <option value="">Select branch…</option>
-            {branches.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={handleBranchDiff} disabled={!branchRef || busy}>
+          <label className="field gh-branch-field">
+            <span>Branch</span>
+            <select
+              className="cg-select"
+              value={branchRef}
+              onChange={(e) => setBranchRef(e.target.value)}
+              aria-label="Branch"
+            >
+              <option value="">Select branch…</option>
+              {branches.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleBranchDiff}
+            disabled={!branchRef || busy}
+          >
             Diff
           </button>
         </div>
         {branchDiff?.files?.length ? (
-          <ul className="gh-files">
+          <ul className="gh-files gh-files-compact">
             {branchDiff.files.slice(0, 40).map((f, i) => (
               <li key={`${f.path}-${i}`}>
                 <span className="muted">{f.status}</span> {f.path}
@@ -255,7 +308,7 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
             ))}
           </ul>
         ) : null}
-      </div>
+      </fieldset>
     </div>
   );
 }

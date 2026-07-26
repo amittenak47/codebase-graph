@@ -922,8 +922,8 @@ export default function SettingsModal({
               </p>
 
               <SectionHead
-                tip="Cursor: import ~/.cursor/projects/*/agent-transcripts into shared root AI threads. LangSmith: pull project runs for browse/Trace. Re-import refreshes Cursor by id; LangSmith skips duplicates. Validate checks key + project."
-                desc="Bring Cursor / LangSmith history into the AI tab."
+                tip="Cursor: import only ~/.cursor/projects/<slug> agent-transcripts for the scanned graph root. LangSmith: pull project runs for browse/Trace. Re-import refreshes Cursor by id and drops threads from other repos; LangSmith skips duplicates. Validate checks key + project."
+                desc="Bring Cursor / LangSmith history for this graph repo into the AI tab."
               >
                 Chat import
               </SectionHead>
@@ -1007,7 +1007,9 @@ export default function SettingsModal({
                         res.ok
                           ? `Imported ${res.imported} Cursor threads` +
                               (res.updated ? ` · refreshed ${res.updated}` : "") +
-                              (res.skipped ? ` · skipped ${res.skipped}` : "")
+                              (res.removed ? ` · removed ${res.removed} other-repo` : "") +
+                              (res.skipped ? ` · skipped ${res.skipped}` : "") +
+                              (res.cursorProject ? ` · ${res.cursorProject}` : "")
                           : res.error || "Import failed"
                       );
                     } catch (err) {

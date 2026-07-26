@@ -137,16 +137,35 @@ function chromeInsets(wrapEl) {
     const r = bottomEl.getBoundingClientRect();
     if (r.height > 0) bottom = Math.max(bottom, wr.bottom - r.top + 10);
   }
-  // Keep a usable frame if chrome is oversized.
-  if (left + right > wr.width * 0.72) {
-    left = Math.min(left, wr.width * 0.34);
-    right = Math.min(right, wr.width * 0.34);
+  // Keep a usable frame if chrome is oversized (narrow stage / tall tools).
+  if (left + right > wr.width * 0.55) {
+    const maxSide = Math.max(72, wr.width * 0.28);
+    left = Math.min(left, maxSide);
+    right = Math.min(right, maxSide);
   }
-  if (top + bottom > wr.height * 0.72) {
-    top = Math.min(top, wr.height * 0.2);
-    bottom = Math.min(bottom, wr.height * 0.2);
+  if (top + bottom > wr.height * 0.55) {
+    top = Math.min(top, wr.height * 0.16);
+    bottom = Math.min(bottom, wr.height * 0.16);
   }
   return { left, right, top, bottom };
+}
+
+/**
+ * Place layout bounds in the clear frame. Center horizontally; when the pane is
+ * much taller than the graph, top-anchor under chrome instead of floating mid-pane.
+ */
+function panForFrame(b, inset, frameW, frameH, z) {
+  const bw = Math.max(1, b.maxX - b.minX);
+  const bh = Math.max(1, b.maxY - b.minY);
+  const contentW = bw * z;
+  const contentH = bh * z;
+  const x = inset.left + (frameW - contentW) / 2 - b.minX * z;
+  const spareY = frameH - contentH;
+  const topBias = spareY > Math.max(contentH * 0.75, frameH * 0.28);
+  const y = topBias
+    ? inset.top + Math.min(56, Math.max(20, frameH * 0.035)) - b.minY * z
+    : inset.top + spareY / 2 - b.minY * z;
+  return { x, y };
 }
 
 /** Frame world-space bounds inside the canvas (correctly handles non-zero minX/minY). */
@@ -171,14 +190,11 @@ function fitCamera(layout, wrapEl, nodeSubset = null, opts = {}) {
   const z = Math.min(maxZoom, Math.max(minZoom, Math.min(scaleX, scaleY)));
   return {
     zoom: z,
-    pan: {
-      x: inset.left + (frameW - bw * z) / 2 - b.minX * z,
-      y: inset.top + (frameH - bh * z) / 2 - b.minY * z,
-    },
+    pan: panForFrame(b, inset, frameW, frameH, z),
   };
 }
 
-/** Keep zoom fixed; only pan so the layout is centered in the viewport. */
+/** Keep zoom fixed; only pan so the layout is framed in the viewport. */
 function centerAtZoom(layout, wrapEl, zoom) {
   if (!wrapEl) return { zoom: clampPackZoom(zoom), pan: { x: 40, y: 40 } };
   const w = wrapEl.clientWidth || wrapEl.getBoundingClientRect().width;
@@ -190,14 +206,9 @@ function centerAtZoom(layout, wrapEl, zoom) {
   const inset = chromeInsets(wrapEl);
   const frameW = Math.max(48, w - inset.left - inset.right);
   const frameH = Math.max(48, h - inset.top - inset.bottom);
-  const bw = Math.max(1, b.maxX - b.minX);
-  const bh = Math.max(1, b.maxY - b.minY);
   return {
     zoom: z,
-    pan: {
-      x: inset.left + (frameW - bw * z) / 2 - b.minX * z,
-      y: inset.top + (frameH - bh * z) / 2 - b.minY * z,
-    },
+    pan: panForFrame(b, inset, frameW, frameH, z),
   };
 }
 
@@ -900,7 +911,7 @@ export default function GraphView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [packToFrame, packStructureKey, spacingX, spacingY]);
 
-  // Pack positions are already centered on the open viewport — do not re-fit from
+  // Pack positions are already framed on the open viewport — do not re-fit from
   // the un-packed layout bounds (that was shifting the camera away).
   useEffect(() => {
     if (!packToFrame || !didInitialFit.current) return;
@@ -1123,7 +1134,9 @@ export default function GraphView({
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
-      const wasTiny = lastW < 48 || lastH < 48;
+      const prevW = lastW;
+      const prevH = lastH;
+      const wasTiny = prevW < 48 || prevH < 48;
       lastW = w;
       lastH = h;
       clearTimeout(timer);
@@ -1136,7 +1149,6 @@ export default function GraphView({
           applyFit(false, "legible");
           return;
         }
-        if (!fitToWindowRef.current && !packToFrameRef.current) return;
         if (packToFrameRef.current) {
           const z = zoomRef.current;
           const packed = computePackedOverrides(targetLayout.nodes, w, h, z, {
@@ -1147,8 +1159,20 @@ export default function GraphView({
           ignoreReleaseUntil.current = performance.now() + 150;
           return;
         }
+        if (fitToWindowRef.current) {
+          ignoreReleaseUntil.current = performance.now() + 150;
+          applyFit(false, "window");
+          return;
+        }
+        // Default: keep the graph top-anchored when the pane grows/shrinks.
+        // Horizontal: preserve the world point under the previous center.
+        // Vertical: keep screen Y stable so spare height piles below, not above.
         ignoreReleaseUntil.current = performance.now() + 150;
-        applyFit(false, "window");
+        const p = panRef.current;
+        setPan({
+          x: p.x + (w - prevW) / 2,
+          y: p.y,
+        });
       }, 60);
     });
     ro.observe(el);

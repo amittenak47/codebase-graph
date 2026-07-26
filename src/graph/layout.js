@@ -39,6 +39,8 @@ export function computePackedOverrides(
   const availW = Math.max(96, (right - left) / z);
   const availH = Math.max(96, (bottom - top) / z);
   const viewCX = ((left + right) / 2 - (pan?.x || 0)) / z;
+  // Prefer top of the clear frame; only mid-pane when the pack is tall.
+  const viewTop = (top - (pan?.y || 0)) / z;
   const viewCY = ((top + bottom) / 2 - (pan?.y || 0)) / z;
 
   const byId = new Map(list.map((n) => [n.id, n]));
@@ -196,8 +198,12 @@ export function computePackedOverrides(
   }
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
+  const packedH = Math.max(1, maxY - minY);
+  const spareY = availH - packedH;
+  const topBias = spareY > Math.max(packedH * 0.75, availH * 0.28);
   const dx = viewCX - cx;
-  const dy = viewCY - cy;
+  const topPad = Math.min(56, Math.max(20, availH * 0.035));
+  const dy = topBias ? viewTop + topPad - minY : viewCY - cy;
 
   const overrides = {};
   for (const p of packed) {

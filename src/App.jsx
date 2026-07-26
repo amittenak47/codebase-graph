@@ -1186,6 +1186,7 @@ export default function App() {
                 chats,
                 onChatsChange: persistChats,
                 onSubTabChange: setAssistantSubTab,
+                rootPath,
               }}
             />
           )}

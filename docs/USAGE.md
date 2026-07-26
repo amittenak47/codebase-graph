@@ -71,7 +71,7 @@ Hide nodes from the inspector; unhide from the toolbar.
 
 ### Configure Cursor + LangSmith
 
-1. **Cursor transcripts** live under `~/.cursor/projects/<project>/agent-transcripts/*.jsonl`. Settings → **Knowledge** → **Import Cursor** (or AI panel **Import Cursor**) scans recent projects and imports into repo-root threads (`path: ""`).
+1. **Cursor transcripts** live under `~/.cursor/projects/<slug>/agent-transcripts/*.jsonl`, where `<slug>` is the scanned graph root path encoded the Cursor way (e.g. `C:\Users\…\Documents\servo` → `c-Users-…-Documents-servo`). Settings → **Knowledge** → **Import Cursor** (or AI panel **Import Cursor**) imports **only that project’s** transcripts into repo-root threads (`path: ""`), and drops previously imported Cursor threads from other repos.
 2. **LangSmith** (pull-import + optional push-tracing):
    - Settings → **Knowledge** → paste **API key** + **project** name (must match a LangSmith tracing project / session name exactly, e.g. from the LangSmith Projects list). Or set `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT`.
    - **Save config**, then **Validate** — should report `LangSmith OK`, the resolved project, and an optional sample run name.

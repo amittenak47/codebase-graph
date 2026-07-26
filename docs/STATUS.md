@@ -23,7 +23,7 @@ Branch: `feature/notes-agents`
 - Rebuild `dist` when testing on `:8765` (`npm run build`)
 
 ### Shared AI + LangSmith
-- Root **Cursor** threads merge into every AI tab (`visibleThreads` + `shared` badge)
+- Root **Cursor** threads for the scanned graph repo merge into every AI tab (`visibleThreads` filters by Cursor project slug)
 - Import **dedupe** / refresh via `externalId`; USAGE configure/validate guide
 - Optional **LangSmith tracing** on `/api/llm/chat`; Settings Validate
 - Cursor message formatting: readable text, eye metadata, tool mini-cards, source filters, timestamps

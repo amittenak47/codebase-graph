@@ -1,10 +1,38 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   formatTs,
   groupMessagesForDisplay,
   metaEntries,
   prettyJson,
 } from "../chatFormat";
+import MarkdownBody from "./MarkdownBody";
+
+function isLongText(text, charLimit = 420, lineLimit = 8) {
+  const s = String(text || "");
+  if (s.length > charLimit) return true;
+  return s.split("\n").length > lineLimit;
+}
+
+function previewText(text, max = 160) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  return `${s.slice(0, max)}…`;
+}
+
+function CollapseBtn({ open, onToggle, label = "message" }) {
+  return (
+    <button
+      type="button"
+      className="ai-collapse-btn"
+      onClick={onToggle}
+      aria-expanded={open}
+      title={open ? `Collapse ${label}` : `Expand ${label}`}
+      aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+    >
+      <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+    </button>
+  );
+}
 
 function MetaEye({ meta, title = "Message details" }) {
   const [open, setOpen] = useState(false);
@@ -54,60 +82,46 @@ function MetaEye({ meta, title = "Message details" }) {
 }
 
 function ToolMini({ block }) {
-  const [openIO, setOpenIO] = useState(false);
   const tool = block.tool || {};
   const hasIO = tool.input != null || tool.output != null;
+  const [open, setOpen] = useState(false);
+
   return (
-    <div className="ai-msg is-tool">
+    <div className={`ai-msg is-tool${open ? "" : " is-collapsed"}`}>
       <div className="ai-msg-head">
-        <div className="ai-msg-role">
-          Tool · {tool.name || block.name || "tool"}
-          {tool.isResult ? " (result)" : ""}
+        <div className="ai-msg-head-left">
+          <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label="tool" />
+          <button
+            type="button"
+            className="ai-msg-role ai-msg-role-btn"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+          >
+            Tool · {tool.name || block.name || "tool"}
+            {tool.isResult ? " (result)" : ""}
+          </button>
         </div>
         <div className="ai-msg-head-right">
           {block.at ? <span className="ai-msg-ts">{formatTs(block.at)}</span> : null}
           <MetaEye meta={{ id: tool.id, ...tool, ...(block.meta || {}) }} title="Tool details" />
         </div>
       </div>
-      {hasIO ? (
-        <>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm ai-tool-toggle"
-            onClick={() => setOpenIO((v) => !v)}
-          >
-            {openIO ? "Hide input/output" : "Show input/output"}
-          </button>
-          {openIO ? (
-            <div className="ai-tool-io">
-              {tool.input != null ? (
-                <div className="ai-tool-io-block">
-                  <div className="ai-tool-io-label">Input</div>
-                  <pre>{prettyJson(tool.input)}</pre>
-                </div>
-              ) : null}
-              {tool.output != null ? (
-                <div className="ai-tool-io-block">
-                  <div className="ai-tool-io-label">Output</div>
-                  <pre>{prettyJson(tool.output)}</pre>
-                </div>
-              ) : null}
+      {open && hasIO ? (
+        <div className="ai-tool-io">
+          {tool.input != null ? (
+            <div className="ai-tool-io-block">
+              <div className="ai-tool-io-label">Input</div>
+              <pre>{prettyJson(tool.input)}</pre>
             </div>
-          ) : (
-            <p className="ai-tool-summary muted">
-              {tool.input != null
-                ? `Input · ${
-                    typeof tool.input === "string"
-                      ? tool.input.slice(0, 80)
-                      : Object.keys(tool.input || {}).slice(0, 4).join(", ")
-                  }`
-                : "Tool call"}
-            </p>
-          )}
-        </>
-      ) : (
-        <p className="muted ai-tool-summary">No input recorded</p>
-      )}
+          ) : null}
+          {tool.output != null ? (
+            <div className="ai-tool-io-block">
+              <div className="ai-tool-io-label">Output</div>
+              <pre>{prettyJson(tool.output)}</pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -115,26 +129,35 @@ function ToolMini({ block }) {
 function ReasoningBlock({ block }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="ai-msg is-reasoning">
+    <div className={`ai-msg is-reasoning${open ? "" : " is-collapsed"}`}>
       <div className="ai-msg-head">
-        <button
-          type="button"
-          className="ai-reasoning-toggle"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-        >
-          Reasoning
-        </button>
+        <div className="ai-msg-head-left">
+          <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label="reasoning" />
+          <button
+            type="button"
+            className="ai-reasoning-toggle"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+          >
+            Reasoning
+          </button>
+        </div>
         <div className="ai-msg-head-right">
           {block.at ? <span className="ai-msg-ts">{formatTs(block.at)}</span> : null}
         </div>
       </div>
-      {open ? <div className="ai-msg-body ai-reasoning-body">{block.text}</div> : null}
+      {open && block.text ? (
+        <div className="ai-msg-body ai-reasoning-body">
+          <MarkdownBody source={block.text} className="ai-msg-md" />
+        </div>
+      ) : !open && block.text ? (
+        <p className="ai-msg-preview muted">{previewText(block.text)}</p>
+      ) : null}
     </div>
   );
 }
 
-function TextBubble({ block }) {
+function TextBubble({ block, embedded = false }) {
   const roleLabel =
     block.role === "assistant"
       ? "Assistant"
@@ -143,24 +166,103 @@ function TextBubble({ block }) {
         : block.role === "system"
           ? "System"
           : "You";
+  // Nested in an assistant turn: head is hidden — always show full markdown.
+  const long = !embedded && isLongText(block.text);
+  const [open, setOpen] = useState(embedded || !long);
+  const showBody = embedded || open;
+
   return (
-    <div className={`ai-msg is-${block.role}${block.pinned ? " is-pinned" : ""}`}>
-      <div className="ai-msg-head">
-        <div className="ai-msg-role">{roleLabel}</div>
-        <div className="ai-msg-head-right">
-          {block.at ? <span className="ai-msg-ts">{formatTs(block.at)}</span> : null}
-          <MetaEye meta={block.meta} />
+    <div
+      className={`ai-msg is-${block.role}${block.pinned ? " is-pinned" : ""}${
+        showBody ? "" : " is-collapsed"
+      }${embedded ? " is-embedded" : ""}`}
+    >
+      {!embedded ? (
+        <div className="ai-msg-head">
+          <div className="ai-msg-head-left">
+            <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label={roleLabel} />
+            <button
+              type="button"
+              className="ai-msg-role ai-msg-role-btn"
+              onClick={() => setOpen((v) => !v)}
+              aria-expanded={open}
+            >
+              {roleLabel}
+            </button>
+          </div>
+          <div className="ai-msg-head-right">
+            {block.at ? <span className="ai-msg-ts">{formatTs(block.at)}</span> : null}
+            <MetaEye meta={block.meta} />
+          </div>
         </div>
-      </div>
-      {block.text ? <div className="ai-msg-body">{block.text}</div> : null}
+      ) : null}
+      {block.text?.trim() ? (
+        showBody ? (
+          <div className="ai-msg-body">
+            <MarkdownBody source={block.text} className="ai-msg-md" />
+          </div>
+        ) : (
+          <p className="ai-msg-preview muted">{previewText(block.text, 220)}</p>
+        )
+      ) : null}
     </div>
   );
 }
 
-function renderBlock(b) {
+function renderBlock(b, opts = {}) {
   if (b.kind === "tool") return <ToolMini key={b.key} block={b} />;
   if (b.kind === "reasoning") return <ReasoningBlock key={b.key} block={b} />;
-  return <TextBubble key={b.key} block={b} />;
+  return <TextBubble key={b.key} block={b} embedded={opts.embedded} />;
+}
+
+function AssistantTurn({ turn, blocks }) {
+  const toolCount = blocks.filter((b) => b.kind === "tool").length;
+  const textBlocks = blocks.filter((b) => b.kind !== "tool" && b.kind !== "reasoning");
+  const longTurn = toolCount >= 4 || textBlocks.some((b) => isLongText(b.text));
+  const [open, setOpen] = useState(!longTurn);
+  // Prefer reading the plan/summary above the tool list.
+  const ordered = useMemo(() => {
+    const prose = blocks.filter((b) => b.kind !== "tool");
+    const tools = blocks.filter((b) => b.kind === "tool");
+    return [...prose, ...tools];
+  }, [blocks]);
+
+  return (
+    <div className={`ai-turn is-assistant${open ? "" : " is-collapsed"}`}>
+      <div className="ai-turn-head">
+        <div className="ai-msg-head-left">
+          <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label="assistant turn" />
+          <button
+            type="button"
+            className="ai-msg-role ai-msg-role-btn"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+          >
+            Assistant
+            {!open && toolCount ? (
+              <span className="ai-turn-count muted"> · {toolCount} tools</span>
+            ) : null}
+          </button>
+        </div>
+        <div className="ai-msg-head-right">
+          {turn.at ? <span className="ai-msg-ts">{formatTs(turn.at)}</span> : null}
+        </div>
+      </div>
+      {open ? (
+        <div className="ai-turn-blocks">
+          {ordered.map((b) => renderBlock(b, { embedded: b.kind !== "tool" && b.kind !== "reasoning" }))}
+        </div>
+      ) : (
+        <p className="ai-msg-preview muted">
+          {textBlocks.some((b) => b.text?.trim())
+            ? previewText(textBlocks.map((b) => b.text).filter(Boolean).join("\n\n"), 220)
+            : toolCount
+              ? `${toolCount} tool call${toolCount === 1 ? "" : "s"} — expand to view`
+              : "Collapsed — expand to view"}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -169,7 +271,11 @@ function renderBlock(b) {
  * grouped into a single assistant turn so empty shells disappear.
  */
 export default function ChatMessageList({ messages = [], trace = null, TraceBlock }) {
-  const turns = groupMessagesForDisplay(messages);
+  const turns = useMemo(() => groupMessagesForDisplay(messages), [messages]);
+  const hasInlineTools = useMemo(
+    () => turns.some((t) => (t.blocks || []).some((b) => b.kind === "tool")),
+    [turns]
+  );
 
   return (
     <div className="ai-messages">
@@ -180,25 +286,15 @@ export default function ChatMessageList({ messages = [], trace = null, TraceBloc
           key: `${ti}-${bi}-${b.kind}-${b.name || b.role || "x"}`,
         }));
         if (turn.kind === "assistant-turn") {
-          return (
-            <div key={`turn-${ti}`} className="ai-turn is-assistant">
-              <div className="ai-turn-head">
-                <div className="ai-msg-role">Assistant</div>
-                <div className="ai-msg-head-right">
-                  {turn.at ? <span className="ai-msg-ts">{formatTs(turn.at)}</span> : null}
-                </div>
-              </div>
-              <div className="ai-turn-blocks">{blocks.map(renderBlock)}</div>
-            </div>
-          );
+          return <AssistantTurn key={`turn-${ti}`} turn={turn} blocks={blocks} />;
         }
         return (
           <div key={`turn-${ti}`} className="ai-turn is-user">
-            {blocks.map(renderBlock)}
+            {blocks.map((b) => renderBlock(b))}
           </div>
         );
       })}
-      {TraceBlock && trace ? <TraceBlock trace={trace} /> : null}
+      {TraceBlock && trace ? <TraceBlock trace={trace} hideTools={hasInlineTools} /> : null}
     </div>
   );
 }

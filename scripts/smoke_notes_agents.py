@@ -211,7 +211,7 @@ def phase4() -> None:
             },
         ]
         p.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
-        res = chat_import.import_cursor(transcripts_dir=td, limit=5, path="")
+        res = chat_import.import_cursor(transcripts_dir=td, limit=5, path="", root=None)
         print(f"Cursor import: ok={res.get('ok')} imported={res.get('imported')} skipped={res.get('skipped')} path={res.get('path')!r}")
         chats = notes_store.load_chats_file(ROOT / "chats.json")
         threads = (chats.get("byPath") or {}).get("") or []
@@ -225,8 +225,13 @@ def phase4() -> None:
         again = chat_import.import_cursor(transcripts_dir=td, limit=5, path="")
         print(
             f"Cursor re-import: imported={again.get('imported')} skipped={again.get('skipped')} "
-            f"(expect imported=0 skipped>=1)"
+            f"updated={again.get('updated')} (expect imported=0 updated>=1)"
         )
+
+    slug = chat_import.path_to_cursor_slug(r"C:\Users\Amit\Documents\servo")
+    print(f"Cursor slug(servo)={slug!r} (expect c-Users-Amit-Documents-servo)")
+    dirs = chat_import.cursor_transcript_dirs_for_root(r"C:\Users\Amit\Documents\servo")
+    print(f"Cursor dirs for servo: {[str(d) for d in dirs]}")
 
     # LangSmith without key → expected soft failure
     ls = chat_import.import_langsmith(limit=1, path="")

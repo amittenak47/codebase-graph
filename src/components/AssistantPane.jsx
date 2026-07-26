@@ -23,6 +23,7 @@ export default function AssistantPane({
   onChatsChange,
   pendingAiPin,
   onPendingPinConsumed,
+  rootPath = "",
 }) {
   const [localTab, setLocalTab] = useState(subTab === "notes" ? "notes" : "ask");
   const tab = onSubTabChange ? subTab : localTab;
@@ -101,6 +102,7 @@ export default function AssistantPane({
             onChatsChange={onChatsChange}
             pendingPin={pendingAiPin}
             onPendingPinConsumed={onPendingPinConsumed}
+            rootPath={rootPath}
           />
         ) : (
           <NotesPanel
