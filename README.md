@@ -1,5 +1,7 @@
 # Codebase Graph
 
+![Codebase Graph](image.png)
+
 Interactive filesystem graph for **any** repository — expand folders in place, hide
 nodes, pan/zoom, and edit notes or files in the side panel. Optional
 **code-review-graph (CRG)** integration adds impact analysis, callers/callees, and
