@@ -272,6 +272,64 @@ def list_branches(repo: Path) -> dict[str, Any]:
     return {"ok": True, "branches": branches}
 
 
+def git_status(repo: Path) -> dict[str, Any]:
+    try:
+        branch_proc = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        dirty_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "error": str(exc), "branch": "", "dirty": False}
+    if branch_proc.returncode != 0:
+        return {"ok": False, "error": branch_proc.stderr.strip() or "not a git repo", "branch": "", "dirty": False}
+    return {
+        "ok": True,
+        "branch": (branch_proc.stdout or "").strip(),
+        "dirty": bool((dirty_proc.stdout or "").strip()),
+    }
+
+
+def git_switch(repo: Path, branch: str) -> dict[str, Any]:
+    ref = str(branch or "").strip()
+    if not ref:
+        return {"ok": False, "error": "branch required"}
+    try:
+        proc = subprocess.run(
+            ["git", "switch", ref],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "error": str(exc)}
+    if proc.returncode != 0:
+        return {"ok": False, "error": (proc.stderr or proc.stdout or "git switch failed").strip()}
+    st = git_status(repo)
+    return {
+        "ok": True,
+        "branch": st.get("branch") or ref,
+        "dirty": st.get("dirty", False),
+        "stdout": (proc.stdout or "").strip(),
+    }
+
+
 def diff_branch(repo: Path, ref: str, base: str = "HEAD") -> dict[str, Any]:
     """File list + patches for ref vs base (not a full tree swap)."""
     try:

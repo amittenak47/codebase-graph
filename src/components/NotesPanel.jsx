@@ -8,6 +8,7 @@ import {
   selectionNoteKey,
 } from "../notes";
 import MarkdownBody from "./MarkdownBody";
+import SettingsTip from "./SettingsTip";
 
 function formatTs(ts) {
   if (!ts) return "";
@@ -294,19 +295,19 @@ export default function NotesPanel({
     }
   }
 
+  const pathNoteTip = `${scopeDescription}\n\nBody supports Markdown (headings, lists, links, code fences).`;
+
   return (
     <div className="notes-panel">
-      <p className="section-label">Path note</p>
-      <p className="notes-panel-lede muted">{scopeDescription}</p>
+      <p className="section-label">
+        <SettingsTip text={pathNoteTip}>Path note</SettingsTip>
+      </p>
       {(pathNote?.meta?.source || notes[key]?.meta?.source) === "llm-document" ? (
         <p className="notes-source-badge" title={notes[key]?.meta?.model || ""}>
           Auto-documented
           {notes[key]?.meta?.guardian === "pass" ? " · Guardian pass" : ""}
         </p>
       ) : null}
-      <p className="field-hint" style={{ marginTop: 0 }}>
-        Body supports <strong>Markdown</strong> (headings, lists, links, code fences).
-      </p>
       <label className="field">
         <span>Title</span>
         <input
@@ -390,7 +391,11 @@ export default function NotesPanel({
 
       <div className="notes-history">
         <div className="notes-history-head">
-          <p className="section-label">History</p>
+          <p className="section-label">
+            <SettingsTip text="Every save appends a revision to notes.db. Restore, duplicate, or remove past versions here.">
+              History
+            </SettingsTip>
+          </p>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -538,7 +543,11 @@ export default function NotesPanel({
 
       {kind === "file" ? (
         <>
-          <p className="section-label">Selection note</p>
+          <p className="section-label">
+            <SettingsTip text="Annotate a highlighted range in this file. Select text in Code or right-click → Pin to notes.">
+              Selection note
+            </SettingsTip>
+          </p>
           {selection ? (
             <>
               <p className="muted">
@@ -566,12 +575,16 @@ export default function NotesPanel({
               </div>
             </>
           ) : (
-            <p className="muted">Select text in the Code tab (or right-click → Pin to notes).</p>
+            <p className="muted">No selection pinned.</p>
           )}
 
           {selections.length > 0 ? (
             <>
-              <p className="section-label">Saved line notes</p>
+              <p className="section-label">
+                <SettingsTip text="Click a saved line note to jump back to that range in Code.">
+                  Saved line notes
+                </SettingsTip>
+              </p>
               <ul className="sel-note-list">
                 {selections.map((s) => (
                   <li key={s.key}>

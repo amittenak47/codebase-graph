@@ -214,6 +214,7 @@ function partsFromContent(content) {
 }
 
 const REDACTED_RE = /^\s*\[REDACTED\]\s*$/i;
+const REDACTED_TOKEN_RE = /\[REDACTED\]/gi;
 
 function isDisplayableText(text) {
   if (!text || typeof text !== "string") return false;
@@ -221,6 +222,20 @@ function isDisplayableText(text) {
   if (!t) return false;
   if (REDACTED_RE.test(t)) return false;
   return true;
+}
+
+/**
+ * Cursor agent transcripts often insert literal `[REDACTED]` where content was
+ * stripped (secrets / privacy). Drop those placeholders for display.
+ */
+export function scrubRedacted(text) {
+  if (!text || typeof text !== "string") return "";
+  return text
+    .replace(/^[ \t]*\[REDACTED\][ \t]*$/gim, "")
+    .replace(REDACTED_TOKEN_RE, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /**
@@ -264,6 +279,8 @@ export function normalizeMessage(msg) {
       ? [String(meta.thinking)]
       : [];
 
+  text = scrubRedacted(text);
+
   return {
     role: msg.role || "assistant",
     text: isDisplayableText(text) ? text : "",
@@ -272,7 +289,7 @@ export function normalizeMessage(msg) {
     meta,
     name: msg.name || "",
     pinned: Boolean(msg.pinned),
-    reasoning,
+    reasoning: (reasoning || []).map(scrubRedacted).filter(isDisplayableText),
   };
 }
 

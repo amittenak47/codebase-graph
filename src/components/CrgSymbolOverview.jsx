@@ -20,11 +20,15 @@ const KIND_LABEL = {
   mod: "mod",
 };
 
+const SHOW_ON_GRAPH_TIP =
+  "Animate out the folder graph and show this call neighborhood. Use Origin graph to return.";
+
 function TraceList({ title, items, onOpen, empty }) {
   return (
     <div className="crg-trace-col">
-      <p className="section-label">
-        {title} <span className="muted">({items.length})</span>
+      <p className="crg-trace-col-title">
+        {title}
+        <span className="muted">({items.length})</span>
       </p>
       {!items.length ? (
         <p className="muted crg-trace-empty">{empty}</p>
@@ -41,6 +45,82 @@ function TraceList({ title, items, onOpen, empty }) {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+function TracePanel({
+  block,
+  trace,
+  traceLoading,
+  traceError,
+  viewingTrace,
+  originLabel,
+  onExitToOrigin,
+  onExitToCurrentFile,
+  onShowTraceOnGraph,
+  onOpenSymbol,
+}) {
+  return (
+    <div className="crg-trace-panel crg-trace-panel--inline">
+      <div className="crg-trace-toolbar">
+        {traceLoading ? <span className="muted crg-trace-loading">Loading trace…</span> : null}
+        <div className="crg-trace-toolbar-actions">
+          {viewingTrace ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onExitToOrigin?.()}
+                title={`Return to directory focus (${originLabel})`}
+              >
+                Origin
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => onExitToCurrentFile?.()}
+                title="Show filesystem graph for this file"
+              >
+                Files
+              </button>
+            </>
+          ) : trace && !traceLoading ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={!trace.callers?.length && !trace.callees?.length}
+              onClick={() =>
+                onShowTraceOnGraph?.({
+                  center: block,
+                  callers: trace.callers || [],
+                  callees: trace.callees || [],
+                })
+              }
+              title={SHOW_ON_GRAPH_TIP}
+            >
+              Show on graph
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {traceError ? <p className="error-msg crg-trace-error">{traceError}</p> : null}
+      {trace && !traceLoading ? (
+        <div className="crg-trace-split">
+          <TraceList
+            title="Callers"
+            items={trace.callers || []}
+            empty="No callers"
+            onOpen={onOpenSymbol}
+          />
+          <TraceList
+            title="Callees"
+            items={trace.callees || []}
+            empty="No callees"
+            onOpen={onOpenSymbol}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -135,20 +215,16 @@ export default function CrgSymbolOverview({
       ? rootName
       : structuralOriginFocus;
 
-  function toggleExpand(id) {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  async function selectForTrace(block) {
-    setActiveId(block.id);
-    if (!expanded.has(block.id)) {
-      setExpanded((prev) => new Set(prev).add(block.id));
+  async function selectForTrace(block, { toggle = false } = {}) {
+    if (toggle && activeId === block.id) {
+      setActiveId(null);
+      setExpanded(new Set());
+      setTrace(null);
+      setTraceError("");
+      return;
     }
+    setActiveId(block.id);
+    setExpanded(new Set([block.id]));
     setTraceLoading(true);
     setTraceError("");
     try {
@@ -208,11 +284,8 @@ export default function CrgSymbolOverview({
                   <button
                     type="button"
                     className="outline-main"
-                    onClick={() => {
-                      toggleExpand(e.id);
-                      selectForTrace(e);
-                    }}
-                    title="Expand and trace"
+                    onClick={() => selectForTrace(e, { toggle: true })}
+                    title="Expand callers and callees"
                   >
                     <span className={`outline-kind kind-${String(e.kind).toLowerCase()}`}>
                       {KIND_LABEL[e.kind] || e.kind}
@@ -234,17 +307,37 @@ export default function CrgSymbolOverview({
                     Code
                   </button>
                 </div>
-                {open && (
+                {open ? (
                   <div className="outline-body">
-                    <div className="outline-code">
-                      <p className="section-label">
-                        Code <span className="muted">· CRG snippet · comments included</span>
-                      </p>
-                      <CodeSnippet
-                        code={e.snippet || [e.doc, e.code].filter(Boolean).join("\n") || e.signature || ""}
-                        path={path}
+                    <details className="outline-code-details">
+                      <summary className="outline-code-summary">Source snippet</summary>
+                      <div className="outline-code">
+                        <CodeSnippet
+                          code={
+                            e.snippet ||
+                            [e.doc, e.code].filter(Boolean).join("\n") ||
+                            e.signature ||
+                            ""
+                          }
+                          path={path}
+                          maxHeight={240}
+                        />
+                      </div>
+                    </details>
+                    {active ? (
+                      <TracePanel
+                        block={e}
+                        trace={trace}
+                        traceLoading={traceLoading}
+                        traceError={traceError}
+                        viewingTrace={viewingTrace}
+                        originLabel={originLabel}
+                        onExitToOrigin={onExitToOrigin}
+                        onExitToCurrentFile={onExitToCurrentFile}
+                        onShowTraceOnGraph={onShowTraceOnGraph}
+                        onOpenSymbol={onOpenSymbol}
                       />
-                    </div>
+                    ) : null}
                     <div className="btn-row outline-item-actions">
                       <button
                         type="button"
@@ -260,98 +353,17 @@ export default function CrgSymbolOverview({
                       >
                         Pin to AI
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => selectForTrace(e)}
-                      >
-                        Trace
-                      </button>
                     </div>
                   </div>
-                )}
+                ) : null}
               </li>
             );
           })}
         </ul>
       )}
 
-      {activeId ? (
-        <div className="crg-trace-panel">
-          <div className="crg-trace-head">
-            <h4>Trace</h4>
-            {traceLoading ? <span className="muted">Loading…</span> : null}
-          </div>
-          {viewingTrace ? (
-            <div className="crg-graph-toggle">
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => onExitToOrigin?.()}
-                  title={`Return to the directory focus from when you opened this view (${originLabel})`}
-                >
-                  Origin graph
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => onExitToCurrentFile?.()}
-                  title="Exit and show the filesystem graph rooted at this file’s folder"
-                >
-                  Here in files
-                </button>
-              </div>
-              <p className="field-hint">
-                Origin = focus when you started ({originLabel}). Here = file graph for the selected
-                file.
-              </p>
-            </div>
-          ) : trace && !traceLoading ? (
-            <div className="crg-graph-toggle">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={!trace.callers?.length && !trace.callees?.length}
-                onClick={() => {
-                  const block = blocks.find((b) => b.id === activeId);
-                  onShowTraceOnGraph?.({
-                    center: block,
-                    callers: trace.callers || [],
-                    callees: trace.callees || [],
-                  });
-                }}
-                title="Show callers and callees as a neighborhood on the canvas"
-              >
-                Show on graph
-              </button>
-              <p className="field-hint">
-                Animate out the folder graph and show this call neighborhood. Use Origin graph to
-                return.
-              </p>
-            </div>
-          ) : null}
-          {traceError ? <p className="error-msg">{traceError}</p> : null}
-          {trace && !traceLoading ? (
-            <div className="crg-trace-grid">
-              <TraceList
-                title="Callers"
-                items={trace.callers || []}
-                empty="No callers found"
-                onOpen={onOpenSymbol}
-              />
-              <div className="crg-trace-self muted">→ this →</div>
-              <TraceList
-                title="Callees"
-                items={trace.callees || []}
-                empty="No callees found"
-                onOpen={onOpenSymbol}
-              />
-            </div>
-          ) : null}
-        </div>
-      ) : blocks.length ? (
-        <p className="muted crg-trace-hint">Expand a symbol to load callers → this → callees.</p>
+      {!activeId && blocks.length ? (
+        <p className="muted crg-trace-hint">Click a symbol to load callers and callees.</p>
       ) : null}
     </div>
   );

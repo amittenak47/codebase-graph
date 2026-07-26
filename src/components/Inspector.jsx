@@ -703,23 +703,25 @@ export default function Inspector({
               <div className="detail-name-row">
                 <h3
                   className="detail-name"
-                  tabIndex={0}
-                  title="Double-click to fill Search paths"
                   aria-label={pathParent ? `${pathParent}${displayName}` : displayName}
-                  onDoubleClick={() => {
-                    if (selectedPath == null) return;
-                    onJumpToFile?.(selectedPath, displayName, kind);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-                    if (selectedPath == null) return;
-                    onJumpToFile?.(selectedPath, displayName, kind);
-                  }}
                 >
                   {pathParent ? (
                     <span className="detail-path-prefix">{pathParent}</span>
                   ) : null}
-                  <span className="detail-name-anchor">
+                  <span
+                    className="detail-name-anchor"
+                    tabIndex={0}
+                    title="Double-click to fill Search paths"
+                    onDoubleClick={() => {
+                      if (selectedPath == null) return;
+                      onJumpToFile?.(selectedPath, displayName, kind);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+                      if (selectedPath == null) return;
+                      onJumpToFile?.(selectedPath, displayName, kind);
+                    }}
+                  >
                     <span className="detail-name-text">{displayName}</span>
                     <div className="detail-meta-tip" role="tooltip">
                       <div className="detail-meta-grid">
@@ -757,44 +759,68 @@ export default function Inspector({
                     </div>
                   </span>
                 </h3>
-                <button
-                  type="button"
-                  className={`ide-header-btn ide-bookmark-btn${isBookmarked ? " is-bookmarked" : ""}`}
-                  onClick={onToggleBookmark}
-                  title={isBookmarked ? "Remove bookmark" : "Bookmark for quick access"}
-                  aria-label={isBookmarked ? "Remove bookmark" : "Bookmark for quick access"}
-                  aria-pressed={isBookmarked}
-                >
-                  <IconBookmark filled={isBookmarked} />
-                </button>
+                <div className="ide-header-quick-actions">
+                  {kind === "dir" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="ide-header-btn"
+                        onClick={() => {
+                          onFocus?.(selectedPath ?? "");
+                          onToggleExpand(selectedPath ?? "", true);
+                        }}
+                        title="Focus here"
+                        aria-label="Focus here"
+                      >
+                        <IconFocus />
+                      </button>
+                      <button
+                        type="button"
+                        className="ide-header-btn"
+                        onClick={() => onToggleExpand(selectedPath ?? "")}
+                        title={isDirExpanded ? "Collapse children" : "Expand children"}
+                        aria-label={isDirExpanded ? "Collapse children" : "Expand children"}
+                      >
+                        {isDirExpanded ? <IconCollapseChildren /> : <IconExpandChildren />}
+                      </button>
+                    </>
+                  ) : null}
+                  {selectedPath !== "" && selectedPath != null ? (
+                    <button
+                      type="button"
+                      className={`ide-header-btn${isHidden ? " is-active" : ""}`}
+                      onClick={() => (isHidden ? onUnhide(selectedPath) : onHide(selectedPath))}
+                      title={isHidden ? "Unhide" : "Hide"}
+                      aria-label={isHidden ? "Unhide" : "Hide"}
+                    >
+                      {isHidden ? <IconEye /> : <IconHide />}
+                    </button>
+                  ) : null}
+                  {kind === "file" ? (
+                    <button
+                      type="button"
+                      className="ide-header-btn"
+                      onClick={() => onOpenInWorkspace?.(selectedPath)}
+                      title="Open in workspace"
+                      aria-label="Open in workspace"
+                    >
+                      <IconOpenWorkspace />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`ide-header-btn ide-bookmark-btn${isBookmarked ? " is-bookmarked" : ""}`}
+                    onClick={onToggleBookmark}
+                    title={isBookmarked ? "Remove bookmark" : "Bookmark for quick access"}
+                    aria-label={isBookmarked ? "Remove bookmark" : "Bookmark for quick access"}
+                    aria-pressed={isBookmarked}
+                  >
+                    <IconBookmark filled={isBookmarked} />
+                  </button>
+                </div>
               </div>
             </div>
             <div className="ide-header-actions">
-              {kind === "dir" && (
-                <>
-                  <button
-                    type="button"
-                    className="ide-header-btn"
-                    onClick={() => {
-                      onFocus?.(selectedPath ?? "");
-                      onToggleExpand(selectedPath ?? "", true);
-                    }}
-                    title="Focus here"
-                    aria-label="Focus here"
-                  >
-                    <IconFocus />
-                  </button>
-                  <button
-                    type="button"
-                    className="ide-header-btn"
-                    onClick={() => onToggleExpand(selectedPath ?? "")}
-                    title={isDirExpanded ? "Collapse children" : "Expand children"}
-                    aria-label={isDirExpanded ? "Collapse children" : "Expand children"}
-                  >
-                    {isDirExpanded ? <IconCollapseChildren /> : <IconExpandChildren />}
-                  </button>
-                </>
-              )}
               <button
                 type="button"
                 className="inspector-collapse-btn"
@@ -868,30 +894,7 @@ export default function Inspector({
               AI
             </button>
             </div>
-            <div className="ide-tabs-actions">
-              {selectedPath !== "" && selectedPath != null && (
-                <button
-                  type="button"
-                  className={`ide-header-btn${isHidden ? " is-active" : ""}`}
-                  onClick={() => (isHidden ? onUnhide(selectedPath) : onHide(selectedPath))}
-                  title={isHidden ? "Unhide" : "Hide"}
-                  aria-label={isHidden ? "Unhide" : "Hide"}
-                >
-                  {isHidden ? <IconEye /> : <IconHide />}
-                </button>
-              )}
-              {kind === "file" && (
-                <button
-                  type="button"
-                  className="ide-header-btn"
-                  onClick={() => onOpenInWorkspace?.(selectedPath)}
-                  title="Open in workspace"
-                  aria-label="Open in workspace"
-                >
-                  <IconOpenWorkspace />
-                </button>
-              )}
-            </div>
+            
           </div>
         </div>
 

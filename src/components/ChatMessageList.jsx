@@ -209,6 +209,46 @@ function TextBubble({ block, embedded = false }) {
   );
 }
 
+function ToolGroup({ tools }) {
+  const [open, setOpen] = useState(tools.length <= 8);
+  const names = useMemo(() => {
+    const counts = new Map();
+    for (const b of tools) {
+      const n = b.tool?.name || b.name || "tool";
+      counts.set(n, (counts.get(n) || 0) + 1);
+    }
+    return [...counts.entries()]
+      .slice(0, 6)
+      .map(([n, c]) => (c > 1 ? `${n}×${c}` : n))
+      .join(" · ");
+  }, [tools]);
+
+  if (!tools.length) return null;
+  if (tools.length === 1) return <ToolMini block={tools[0]} />;
+
+  return (
+    <div className={`ai-tool-group${open ? "" : " is-collapsed"}`}>
+      <div className="ai-tool-group-head">
+        <div className="ai-msg-head-left">
+          <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label="tool group" />
+          <button
+            type="button"
+            className="ai-msg-role ai-msg-role-btn"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+          >
+            Tools · {tools.length}
+          </button>
+        </div>
+        {!open && names ? <span className="ai-tool-group-summary muted">{names}</span> : null}
+      </div>
+      {open ? (
+        <div className="ai-tool-group-body">{tools.map((b) => <ToolMini key={b.key} block={b} />)}</div>
+      ) : null}
+    </div>
+  );
+}
+
 function renderBlock(b, opts = {}) {
   if (b.kind === "tool") return <ToolMini key={b.key} block={b} />;
   if (b.kind === "reasoning") return <ReasoningBlock key={b.key} block={b} />;
@@ -216,16 +256,15 @@ function renderBlock(b, opts = {}) {
 }
 
 function AssistantTurn({ turn, blocks }) {
-  const toolCount = blocks.filter((b) => b.kind === "tool").length;
-  const textBlocks = blocks.filter((b) => b.kind !== "tool" && b.kind !== "reasoning");
+  const toolBlocks = useMemo(() => blocks.filter((b) => b.kind === "tool"), [blocks]);
+  const proseBlocks = useMemo(
+    () => blocks.filter((b) => b.kind !== "tool"),
+    [blocks]
+  );
+  const toolCount = toolBlocks.length;
+  const textBlocks = proseBlocks.filter((b) => b.kind !== "reasoning");
   const longTurn = toolCount >= 4 || textBlocks.some((b) => isLongText(b.text));
   const [open, setOpen] = useState(!longTurn);
-  // Prefer reading the plan/summary above the tool list.
-  const ordered = useMemo(() => {
-    const prose = blocks.filter((b) => b.kind !== "tool");
-    const tools = blocks.filter((b) => b.kind === "tool");
-    return [...prose, ...tools];
-  }, [blocks]);
 
   return (
     <div className={`ai-turn is-assistant${open ? "" : " is-collapsed"}`}>
@@ -250,7 +289,10 @@ function AssistantTurn({ turn, blocks }) {
       </div>
       {open ? (
         <div className="ai-turn-blocks">
-          {ordered.map((b) => renderBlock(b, { embedded: b.kind !== "tool" && b.kind !== "reasoning" }))}
+          {proseBlocks.map((b) =>
+            renderBlock(b, { embedded: b.kind !== "reasoning" })
+          )}
+          {toolBlocks.length ? <ToolGroup tools={toolBlocks} /> : null}
         </div>
       ) : (
         <p className="ai-msg-preview muted">

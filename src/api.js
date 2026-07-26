@@ -348,6 +348,24 @@ export async function fetchGithubDiff(ref, base = "HEAD") {
   return payload;
 }
 
+export async function fetchGitStatus() {
+  const r = await fetch("/api/git/status");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Git status failed (${r.status})`);
+  return payload;
+}
+
+export async function switchGitBranch(branch) {
+  const r = await fetch("/api/git/switch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ branch: branch || "" }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Switch branch failed (${r.status})`);
+  return payload;
+}
+
 export async function importChats({ source, path = "", limit = 20, transcriptsDir, apiKey, project } = {}) {
   const r = await fetch("/api/chats/import", {
     method: "POST",

@@ -55,6 +55,9 @@ export function visibleThreads(chats, path, repoRoot = "") {
 
   const merged = [...local, ...shared];
   merged.sort((a, b) => {
+    const pinA = a.pinned ? 1 : 0;
+    const pinB = b.pinned ? 1 : 0;
+    if (pinA !== pinB) return pinB - pinA;
     const ta = Date.parse(a.updatedAt || a.createdAt || "") || 0;
     const tb = Date.parse(b.updatedAt || b.createdAt || "") || 0;
     return tb - ta;

@@ -38,6 +38,8 @@ Serves:
   POST     /api/github/sync
   GET      /api/github/branches
   GET      /api/github/diff?ref=&base=
+  GET      /api/git/status
+  POST     /api/git/switch
   GET/POST /api/snapshots
   GET      /api/snapshots/compare?a=&b=
   POST     /api/snapshots/delete
@@ -310,6 +312,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/github/branches":
             return json_response(self, 200, github_notes.list_branches(ROOT))
+
+        if parsed.path == "/api/git/status":
+            return json_response(self, 200, github_notes.git_status(ROOT))
 
         if parsed.path == "/api/github/diff":
             qs = parse_qs(parsed.query)
@@ -674,6 +679,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 502, result)
+
+        if parsed.path == "/api/git/switch":
+            branch = str(payload.get("branch") or "").strip()
+            if not branch:
+                return json_response(self, 400, {"error": "branch required"})
+            try:
+                result = github_notes.git_switch(ROOT, branch)
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 409, result)
 
         if parsed.path == "/api/chats/import":
             source = str(payload.get("source") or "").strip().lower()

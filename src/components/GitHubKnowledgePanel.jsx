@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { DiffEditor } from "@monaco-editor/react";
 import { fetchGithubBranches, fetchGithubDiff, fetchGithubStatus, syncGithub } from "../api";
 import MarkdownBody from "./MarkdownBody";
+import SettingsTip from "./SettingsTip";
 
 const FILTERS = [
   { id: "all", label: "All" },
@@ -125,26 +126,39 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
   return (
     <div className="gh-panel">
       <fieldset className="field-group gh-sync-group">
-        <legend>Sync</legend>
-        <p className="settings-box-lede">
-          Pull open PRs and issues into knowledge notes via GitHub CLI. Diffs stay read-only.
-        </p>
+        <legend>
+          <SettingsTip
+            text={
+              "Pull open PRs and issues into knowledge notes via GitHub CLI.\nDiffs stay read-only.\n\nRequires GitHub CLI (gh) and authentication (gh auth login)."
+            }
+          >
+            Sync
+          </SettingsTip>
+        </legend>
         <div className="btn-row gh-toolbar">
           <button type="button" className="btn btn-primary" onClick={handleSync} disabled={busy}>
             {busy ? "Working…" : "Sync GitHub"}
           </button>
           {status?.ok && statusText ? <span className="muted gh-status">{statusText}</span> : null}
+          {!status?.ok && status ? (
+            <span className="gh-status is-warn muted" title={status.hint || status.error || ""}>
+              {status.hint || status.error || "gh not ready"}
+            </span>
+          ) : null}
         </div>
-        {!status?.ok && status ? (
-          <p className="field-hint">
-            {status.hint || status.error || "Install GitHub CLI (gh) and run gh auth login."}
-          </p>
-        ) : null}
-        {msg ? <p className="field-hint">{msg}</p> : null}
+        {msg ? <p className="field-hint field-hint-tight">{msg}</p> : null}
       </fieldset>
 
       <fieldset className="field-group gh-browse-group">
-        <legend>PRs &amp; issues</legend>
+        <legend>
+          <SettingsTip
+            text={
+              "Filter imported PR and issue notes.\nSelect an item to read the summary, thread, and read-only file patches."
+            }
+          >
+            PRs &amp; issues
+          </SettingsTip>
+        </legend>
         <div className="gh-filter-row" role="toolbar" aria-label="Filter GitHub notes">
           {FILTERS.map((f) => (
             <button
@@ -197,7 +211,6 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
             {!selected ? (
               <div className="gh-empty-detail muted">
                 <strong>Select a PR or issue</strong>
-                <span>Thread, summary, and file patches appear here.</span>
               </div>
             ) : (
               <>
@@ -271,8 +284,11 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
       </fieldset>
 
       <fieldset className="field-group gh-branch-compare">
-        <legend>Branch tip vs HEAD</legend>
-        <p className="settings-box-lede">Compare a remote branch tip to HEAD (patch metadata only — does not swap the graph).</p>
+        <legend>
+          <SettingsTip text="Compare a remote branch tip to HEAD (patch metadata only — does not swap the graph).">
+            Branch tip vs HEAD
+          </SettingsTip>
+        </legend>
         <div className="btn-row">
           <label className="field gh-branch-field">
             <span>Branch</span>

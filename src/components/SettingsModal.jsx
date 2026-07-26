@@ -1,22 +1,30 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   compareSnapshots,
   createSnapshot,
   fetchBackends,
   fetchClaudeContextStatus,
+  fetchGithubBranches,
+  fetchGithubDiff,
+  fetchGithubStatus,
+  fetchGitStatus,
   fetchNotes,
   fetchSerenaStatus,
   fetchSnapshots,
   importChats,
   indexClaudeContext,
   saveBackends,
+  switchGitBranch,
   syncGithub,
   validateLangsmith,
 } from "../api";
 import { loadLlmSettings, providerPresets, saveLlmSettings } from "../llmSettings";
 import { loadUiSettings, saveUiSettings } from "../uiSettings";
 import ModelPicker from "./ModelPicker";
+import SettingsTip from "./SettingsTip";
+
+const Tip = SettingsTip;
 
 const SETTINGS_TABS = [
   { id: "workspace", label: "Workspace" },
@@ -35,174 +43,14 @@ function StatusLine({ label, value, metrics = false }) {
 }
 
 /**
- * Label + ? popover. Always portaled to document.body with fixed coords
- * clamped inside the viewport (never clipped by the Settings modal).
+ * Label + ? popover — shared SettingsTip component.
  */
-function Tip({ text, children }) {
-  const tipId = useId();
-  const markRef = useRef(null);
-  const popRef = useRef(null);
-  const closeTimer = useRef(null);
-  const stickyRef = useRef(false);
-  const [open, setOpen] = useState(false);
-  const [coords, setCoords] = useState({ top: 0, left: 0, width: 320 });
-
-  function clearClose() {
-    if (closeTimer.current) {
-      clearTimeout(closeTimer.current);
-      closeTimer.current = null;
-    }
-  }
-
-  function closeTip() {
-    clearClose();
-    stickyRef.current = false;
-    setOpen(false);
-  }
-
-  function scheduleClose() {
-    if (stickyRef.current) return;
-    clearClose();
-    closeTimer.current = setTimeout(() => {
-      if (!stickyRef.current) setOpen(false);
-    }, 180);
-  }
-
-  function openTip({ sticky = false } = {}) {
-    clearClose();
-    if (sticky) stickyRef.current = true;
-    setOpen(true);
-  }
-
-  useLayoutEffect(() => {
-    if (!open || !markRef.current) return;
-
-    const place = () => {
-      const mark = markRef.current?.getBoundingClientRect();
-      const pop = popRef.current;
-      if (!mark) return;
-      const pad = 12;
-      const width = Math.min(360, window.innerWidth - pad * 2);
-      // Measure after width applied via state; use estimated height first pass.
-      const height = Math.max(pop?.offsetHeight || 0, 72);
-      let left = mark.left + mark.width / 2 - width / 2;
-      left = Math.max(pad, Math.min(left, window.innerWidth - width - pad));
-
-      const belowTop = mark.bottom + 10;
-      const aboveTop = mark.top - 10 - height;
-      let top;
-      if (belowTop + height <= window.innerHeight - pad) {
-        top = belowTop;
-      } else if (aboveTop >= pad) {
-        top = aboveTop;
-      } else {
-        top = Math.max(pad, Math.min(belowTop, window.innerHeight - height - pad));
-      }
-      setCoords({ top, left, width });
-    };
-
-    place();
-    const raf = requestAnimationFrame(place);
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
-    };
-  }, [open, text]);
-
-  useEffect(() => () => clearClose(), []);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e) => {
-      if (e.key === "Escape") closeTip();
-    };
-    const onPtr = (e) => {
-      const t = e.target;
-      if (markRef.current?.contains(t) || popRef.current?.contains(t)) return;
-      closeTip();
-    };
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onPtr, true);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("pointerdown", onPtr, true);
-    };
-  }, [open]);
-
-  const lines = String(text || "")
-    .split(/\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  return (
-    <span className="settings-tip">
-      {children}
-      <span className="settings-tip-wrap">
-        <button
-          ref={markRef}
-          type="button"
-          className="settings-tip-mark"
-          aria-label="More info"
-          aria-describedby={open ? tipId : undefined}
-          aria-expanded={open}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onMouseEnter={() => openTip()}
-          onMouseLeave={scheduleClose}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (stickyRef.current && open) closeTip();
-            else openTip({ sticky: true });
-          }}
-        >
-          ?
-        </button>
-        {open
-          ? createPortal(
-              <div
-                ref={popRef}
-                id={tipId}
-                role="tooltip"
-                className="settings-tip-pop"
-                style={{
-                  top: coords.top,
-                  left: coords.left,
-                  width: coords.width,
-                }}
-                onMouseEnter={() => {
-                  clearClose();
-                  setOpen(true);
-                }}
-                onMouseLeave={scheduleClose}
-              >
-                {lines.map((line, i) => (
-                  <p key={i} className="settings-tip-text">
-                    {line}
-                  </p>
-                ))}
-              </div>,
-              document.body
-            )
-          : null}
-      </span>
-    </span>
-  );
-}
-
 function SectionHead({ tip, children, desc }) {
+  const text = [desc, tip].filter(Boolean).join("\n");
   return (
-    <>
-      <div className="settings-subhead">
-        {tip ? <Tip text={tip}>{children}</Tip> : children}
-      </div>
-      {desc ? <p className="settings-subhead-desc">{desc}</p> : null}
-    </>
+    <div className="settings-subhead">
+      <Tip text={text}>{children}</Tip>
+    </div>
   );
 }
 
@@ -255,6 +103,11 @@ export default function SettingsModal({
   const [snapB, setSnapB] = useState("");
   const [snapCompare, setSnapCompare] = useState(null);
   const [tab, setTab] = useState("workspace");
+  const [ghStatus, setGhStatus] = useState(null);
+  const [gitStatus, setGitStatus] = useState(null);
+  const [ghBranches, setGhBranches] = useState([]);
+  const [ghBranchRef, setGhBranchRef] = useState("");
+  const [ghBusy, setGhBusy] = useState(false);
 
   const crg = crgJob?.crg ?? null;
   const crgBusy = crgJob?.busy ?? false;
@@ -267,6 +120,9 @@ export default function SettingsModal({
   const docBusy = documentJob?.busy ?? false;
   const docMsg = documentJob?.actionMsg ?? "";
   const runDocument = documentJob?.runDocument;
+  const chatModel = (form.model || "").trim();
+  const docGenOverride = (backends?.document?.generator_model || "").trim();
+  const docUsesChatModel = !docGenOverride || docGenOverride === chatModel;
 
   useEffect(() => {
     if (!open) return;
@@ -287,6 +143,18 @@ export default function SettingsModal({
     fetchSnapshots()
       .then(setSnapshots)
       .catch(() => setSnapshots([]));
+    fetchGithubStatus()
+      .then(setGhStatus)
+      .catch((err) => setGhStatus({ ok: false, error: err.message }));
+    fetchGitStatus()
+      .then((st) => {
+        setGitStatus(st);
+        if (st?.branch) setGhBranchRef((prev) => prev || st.branch);
+      })
+      .catch((err) => setGitStatus({ ok: false, error: err.message }));
+    fetchGithubBranches()
+      .then((r) => setGhBranches(r.branches || []))
+      .catch(() => setGhBranches([]));
   }, [open, refreshCrg]);
 
   if (!open) return null;
@@ -343,6 +211,75 @@ export default function SettingsModal({
     }
   }
 
+  async function refreshGitHubPanel() {
+    const [gh, git, br] = await Promise.all([
+      fetchGithubStatus().catch((err) => ({ ok: false, error: err.message })),
+      fetchGitStatus().catch((err) => ({ ok: false, error: err.message })),
+      fetchGithubBranches().catch(() => ({ branches: [] })),
+    ]);
+    setGhStatus(gh);
+    setGitStatus(git);
+    setGhBranches(br.branches || []);
+    if (git?.branch) setGhBranchRef(git.branch);
+    return { gh, git };
+  }
+
+  async function handleGhSwitchBranch() {
+    if (!ghBranchRef) return;
+    if (
+      gitStatus?.dirty &&
+      !window.confirm(
+        "Working tree has uncommitted changes. Switch branch anyway? (Uncommitted edits may carry over or block the switch.)"
+      )
+    ) {
+      return;
+    }
+    setGhBusy(true);
+    setSideActionMsg(`Switching to ${ghBranchRef}…`);
+    try {
+      const res = await switchGitBranch(ghBranchRef);
+      const { git } = await refreshGitHubPanel();
+      setSideActionMsg(res.ok ? `On ${git?.branch || ghBranchRef}` : res.error || "Switch failed");
+    } catch (err) {
+      setSideActionMsg(err.message || String(err));
+    } finally {
+      setGhBusy(false);
+    }
+  }
+
+  async function handleGhBranchDiff() {
+    if (!ghBranchRef) return;
+    setGhBusy(true);
+    setSideActionMsg(`Comparing ${ghBranchRef} vs HEAD…`);
+    try {
+      const diff = await fetchGithubDiff(ghBranchRef, "HEAD");
+      setSideActionMsg(
+        diff.ok
+          ? `${diff.files?.length || 0} files differ vs HEAD`
+          : diff.error || "Diff failed"
+      );
+    } catch (err) {
+      setSideActionMsg(err.message || String(err));
+    } finally {
+      setGhBusy(false);
+    }
+  }
+
+  const ghRemote = ghStatus?.remote || "";
+  const ghReady = ghStatus?.ok;
+  const currentBranch = gitStatus?.branch || "";
+  const branchOptions = (() => {
+    const seen = new Set();
+    const out = [];
+    for (const b of [currentBranch, ghBranchRef, ...ghBranches]) {
+      const name = String(b || "").trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+    return out;
+  })();
+
   return createPortal(
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
@@ -384,65 +321,132 @@ export default function SettingsModal({
               aria-labelledby="settings-tab-workspace"
               className="settings-tab-panel is-split"
             >
-            <fieldset className="field-group">
-              <legend>Workspace</legend>
-              <p className="settings-box-lede">
-                UI behavior only — how files open and whether CRG edges draw on the graph. Does not
-                build indexes or call LLMs.
-              </p>
-              <label className="toggle-field">
-                <input
-                  type="checkbox"
-                  checked={ui.switchToWorkspaceOnOpen}
-                  onChange={(e) =>
-                    setUi((prev) => ({ ...prev, switchToWorkspaceOnOpen: e.target.checked }))
+            <fieldset className="field-group settings-split-card">
+              <legend>
+                <Tip
+                  text={
+                    "Choose where files open and whether import edges draw on the file graph.\nUI preferences only — does not build indexes or run LLM calls."
                   }
-                />
-                <span>
-                  <Tip text="On: open a file and jump to the Files workspace. Off: stay on Graph (file still opens in panes/Inspector). Graph double-click always docks without leaving Graph.">
-                    Switch to Workspace when opening a file
-                  </Tip>
-                  <span className="settings-option-hint">
-                    Controls the Graph ↔ Files stage toggle when a file is selected.
+                >
+                  Workspace
+                </Tip>
+              </legend>
+              <div className="settings-split-body">
+                <label className="toggle-field">
+                  <input
+                    type="checkbox"
+                    checked={ui.switchToWorkspaceOnOpen}
+                    onChange={(e) =>
+                      setUi((prev) => ({ ...prev, switchToWorkspaceOnOpen: e.target.checked }))
+                    }
+                  />
+                  <span>
+                    <Tip
+                      text={
+                        "On: jump to the Files workspace when you open a file.\nOff: stay on the graph — the inspector still opens the file.\nGraph double-click always docks without leaving Graph."
+                      }
+                    >
+                      Open in Workspace
+                    </Tip>
+                    <span className="settings-option-hint">Graph ↔ Workspace stage toggle</span>
                   </span>
-                </span>
-              </label>
-              <label className="toggle-field">
-                <input
-                  type="checkbox"
-                  checked={ui.showCrgRelationsOverlay !== false}
-                  onChange={(e) =>
-                    setUi((prev) => ({ ...prev, showCrgRelationsOverlay: e.target.checked }))
-                  }
-                />
-                <span>
-                  <Tip text="Draw CRG import/dependency edges on the file graph when a node is selected. Needs Indexing → CRG Build. Turn off on huge graphs if it feels noisy.">
-                    Show import edges on file graph
-                  </Tip>
-                  <span className="settings-option-hint">
-                    Needs a ready CRG index (see Indexing).
+                </label>
+                <label className="toggle-field">
+                  <input
+                    type="checkbox"
+                    checked={ui.showCrgRelationsOverlay !== false}
+                    onChange={(e) =>
+                      setUi((prev) => ({ ...prev, showCrgRelationsOverlay: e.target.checked }))
+                    }
+                  />
+                  <span>
+                    <Tip
+                      text={
+                        "Draw CRG import edges on the file graph when a node is selected.\nTurn off on very large graphs if it feels noisy."
+                      }
+                    >
+                      Show import edges
+                    </Tip>
+                    <span className="settings-option-hint">Requires a CRG index (Indexing tab)</span>
                   </span>
-                </span>
-              </label>
+                </label>
+              </div>
             </fieldset>
 
-            <fieldset className="field-group">
-              <legend>GitHub</legend>
-              <p className="settings-box-lede">
-                Pull PRs and issues into Notes via the <code>gh</code> CLI (must be installed and
-                authenticated). Does not replace git branch workflows — branch names appear as
-                badges only.
-              </p>
-              <p className="field-hint" style={{ marginTop: 0 }}>
-                Each import becomes a note keyed <code>gh:pr:N</code> / <code>gh:issue:N</code> with
-                comment threads and file patches. Open Inspector → <strong>GitHub</strong> to read
-                them.
-              </p>
-              <div className="btn-row">
+            <fieldset className="field-group settings-split-card">
+              <legend>
+                <Tip
+                  text={
+                    "Import pull requests and issues as structured notes.\nEach item is keyed gh:pr:N or gh:issue:N with comment threads and file patches. Read them in Inspector → GitHub.\nRequires gh installed and authenticated (gh auth login). Does not replace branch workflows."
+                  }
+                >
+                  GitHub
+                </Tip>
+              </legend>
+              <div className="settings-split-body">
+                {ghRemote ? (
+                  <p className="settings-option-hint settings-github-remote">{ghRemote}</p>
+                ) : null}
+                {currentBranch ? (
+                  <StatusLine
+                    label="Checked out"
+                    value={`${currentBranch}${gitStatus?.dirty ? " · dirty" : ""}`}
+                  />
+                ) : gitStatus?.error ? (
+                  <p className="settings-option-hint is-warn">{gitStatus.error}</p>
+                ) : null}
+                {!ghReady && ghStatus ? (
+                  <p className="settings-option-hint is-warn">
+                    {ghStatus.hint || ghStatus.error || "gh not ready"}
+                  </p>
+                ) : null}
+                <label className="field settings-github-branch">
+                  <span>
+                    <Tip text="Local and remote branch refs from git. Switch checks out the branch in the scanned repo (confirm if dirty). Compare lists files that differ vs HEAD — metadata only, does not swap the graph.">
+                      Branch
+                    </Tip>
+                  </span>
+                  <select
+                    className="cg-select"
+                    value={ghBranchRef}
+                    onChange={(e) => setGhBranchRef(e.target.value)}
+                    aria-label="Branch"
+                    disabled={ghBusy}
+                  >
+                    <option value="">Select branch…</option>
+                    {branchOptions.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="btn-row settings-github-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleGhSwitchBranch}
+                    disabled={!ghBranchRef || ghBusy || ghBranchRef === currentBranch}
+                  >
+                    Switch branch
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleGhBranchDiff}
+                    disabled={!ghBranchRef || ghBusy}
+                  >
+                    Compare vs HEAD
+                  </button>
+                </div>
+              </div>
+              <div className="btn-row settings-split-footer">
                 <button
                   type="button"
                   className="btn btn-primary"
+                  disabled={ghBusy}
                   onClick={async () => {
+                    setGhBusy(true);
                     setSideActionMsg("Syncing GitHub…");
                     try {
                       const res = await syncGithub({
@@ -459,6 +463,8 @@ export default function SettingsModal({
                       );
                     } catch (err) {
                       setSideActionMsg(err.message || String(err));
+                    } finally {
+                      setGhBusy(false);
                     }
                   }}
                 >
@@ -478,15 +484,14 @@ export default function SettingsModal({
               className="settings-tab-panel"
             >
             <fieldset className="field-group">
-              <legend>Indexing</legend>
-              <p className="settings-box-lede">
-                Structural + semantic search for Impact, Relations, Trace, Overview, Palette
-                Semantic, and AI Retrieve. Sidecars are optional; CRG runs locally via{" "}
-                <code>.venv</code>.
-              </p>
+              <legend>
+                <Tip text="Structural + semantic search for Impact, Relations, Trace, Overview, Palette Semantic, and AI Retrieve. Sidecars are optional; CRG runs locally via .venv.">
+                  Indexing
+                </Tip>
+              </legend>
 
               <SectionHead
-                tip="CRG indexes calls, imports, and symbols for Impact, Relations, Trace, and Overview. CodeGraph is a planned alternate — do not run both. See docs/USAGE.md."
+                tip="CRG indexes calls, imports, and symbols for Impact, Relations, Trace, and Overview. CodeGraph is a planned alternate — do not run both. See docs/USAGE.md.\nBuild — full structural index (slow on huge repos).\nUpdate — incremental re-index after changes.\nEmbed — local vectors for Palette → Semantic (else FTS only)."
                 desc="Pick the structural backend, then Build (full) or Update (incremental)."
               >
                 Structural
@@ -554,17 +559,6 @@ export default function SettingsModal({
                     {crgJobName === "embed" && crgBusy ? "Embedding…" : "Embed"}
                   </button>
                 </div>
-                <ul className="settings-action-list">
-                  <li>
-                    <strong>Build</strong> — full structural index (slow on huge repos)
-                  </li>
-                  <li>
-                    <strong>Update</strong> — incremental re-index after changes
-                  </li>
-                  <li>
-                    <strong>Embed</strong> — local vectors for Palette → Semantic (else FTS only)
-                  </li>
-                </ul>
               </div>
 
               <SectionHead
@@ -613,10 +607,9 @@ export default function SettingsModal({
                       onChange={(e) => patchBackend("claude_context", { enabled: e.target.checked })}
                     />
                     <span>
-                      Enable claude-context
-                      <span className="settings-option-hint">
-                        Writes to backends.json; app talks HTTP to the sidecar (not the chat LLM).
-                      </span>
+                      <Tip text="Writes to backends.json; app talks HTTP to the sidecar (not the chat LLM).">
+                        Enable claude-context
+                      </Tip>
                     </span>
                   </label>
                   <label className="field">
@@ -687,10 +680,9 @@ export default function SettingsModal({
                   onChange={(e) => setUi((prev) => ({ ...prev, serenaRefine: e.target.checked }))}
                 />
                 <span>
-                  Refine Semantic / Retrieve hits via Serena
-                  <span className="settings-option-hint">
-                    UI preference — also enable the sidecar below and Save indexing config.
-                  </span>
+                  <Tip text="UI preference — also enable the sidecar below and Save indexing config.">
+                    Refine Semantic / Retrieve hits via Serena
+                  </Tip>
                 </span>
               </label>
               <div className="settings-block">
@@ -710,7 +702,11 @@ export default function SettingsModal({
                     checked={Boolean(backends?.serena?.enabled)}
                     onChange={(e) => patchBackend("serena", { enabled: e.target.checked })}
                   />
-                  <span>Enable Serena refine</span>
+                  <span>
+                    <Tip text="Sidecar must be running and saved in backends.json.">
+                      Enable Serena refine
+                    </Tip>
+                  </span>
                 </label>
                 <label className="field">
                   <span>Sidecar URL</span>
@@ -740,15 +736,14 @@ export default function SettingsModal({
               className="settings-tab-panel"
             >
             <fieldset className="field-group">
-              <legend>AI</legend>
-              <p className="settings-box-lede">
-                Chat completions for the Inspector / Assistant AI tabs, plus bulk “Document files”
-                note generation. Provider keys stay in this browser; requests proxy through the local
-                Python server (<code>/api/llm/chat</code>). Separate from Indexing sidecars.
-              </p>
+              <legend>
+                <Tip text="Chat completions for the Inspector / Assistant AI tabs, plus bulk Document files note generation. Provider keys stay in this browser; requests proxy through the local Python server (/api/llm/chat). Separate from Indexing sidecars.">
+                  AI
+                </Tip>
+              </legend>
 
               <SectionHead
-                tip="OpenAI-compatible = any /v1/chat/completions host. Ollama = local at :11434. Switching provider resets Base URL and model presets; your API key is kept."
+                tip="OpenAI = any /v1/chat/completions host (OpenAI, Azure, Groq, etc.). Ollama = local server at :11434. Switching provider resets Base URL and model presets; your API key is kept."
                 desc="Used for AI chat Send and as the default Document generator unless overridden."
               >
                 Chat provider
@@ -759,14 +754,14 @@ export default function SettingsModal({
                   className={`btn${form.provider === "openai" ? " btn-primary" : " btn-secondary"}`}
                   onClick={() => setProvider("openai")}
                 >
-                  OpenAI-compatible
+                  OpenAI
                 </button>
                 <button
                   type="button"
                   className={`btn${form.provider === "ollama" ? " btn-primary" : " btn-secondary"}`}
                   onClick={() => setProvider("ollama")}
                 >
-                  Ollama (local)
+                  Ollama
                 </button>
               </div>
 
@@ -815,25 +810,46 @@ export default function SettingsModal({
               >
                 Document files
               </SectionHead>
-              <ModelPicker
-                provider={form.provider}
-                value={backends?.document?.generator_model || ""}
-                onChange={(model) => patchBackend("document", { generator_model: model })}
-                label="Generator model"
-                id="doc-generator-model"
-              />
-              <div className="btn-row" style={{ marginTop: -4 }}>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => patchBackend("document", { generator_model: "" })}
-                  title="Clear override and use the chat model above"
-                >
-                  Use chat model
-                </button>
-              </div>
+              <label className="toggle-field">
+                <input
+                  type="checkbox"
+                  checked={docUsesChatModel}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      patchBackend("document", { generator_model: "" });
+                    } else {
+                      patchBackend("document", { generator_model: chatModel });
+                    }
+                  }}
+                />
+                <span>
+                  <Tip
+                    text={
+                      docUsesChatModel
+                        ? `Document files uses the chat model (${chatModel || "set Model above"}). Uncheck to pick a separate generator.`
+                        : "Check to clear the override and use the Chat provider model above."
+                    }
+                  >
+                    Use chat model
+                    {docUsesChatModel && chatModel ? (
+                      <span className="settings-synced-model"> ({chatModel})</span>
+                    ) : null}
+                  </Tip>
+                </span>
+              </label>
+              {!docUsesChatModel ? (
+                <ModelPicker
+                  provider={form.provider}
+                  value={backends?.document?.generator_model || ""}
+                  onChange={(model) => patchBackend("document", { generator_model: model })}
+                  label="Generator model"
+                  id="doc-generator-model"
+                />
+              ) : null}
               <SectionHead
-                tip={"Optional second LLM pass that scores the draft (PASS/FAIL).\nFAIL means the note is not written.\nAny judge model works — not locked to Granite."}
+                tip={
+                  "Optional second LLM pass that scores the draft (PASS/FAIL).\nFAIL means the note is not written.\nAny judge model works — not locked to Granite.\nRequires a gate model and guidelines dir (or GRANITE_GUIDELINES_DIR)."
+                }
                 desc="Skip low-quality document writes."
               >
                 Quality gate
@@ -845,10 +861,9 @@ export default function SettingsModal({
                   onChange={(e) => patchBackend("document", { guardian_enabled: e.target.checked })}
                 />
                 <span>
-                  Enable quality gate (skip write on FAIL)
-                  <span className="settings-option-hint">
-                    Requires a gate model and guidelines dir (or GRANITE_GUIDELINES_DIR).
-                  </span>
+                  <Tip text="Requires a gate model and guidelines dir (or GRANITE_GUIDELINES_DIR).">
+                    Enable quality gate (skip write on FAIL)
+                  </Tip>
                 </span>
               </label>
               <ModelPicker
@@ -870,35 +885,44 @@ export default function SettingsModal({
                   placeholder="C:\\Users\\…\\granite-doc-stack\\guidelines"
                 />
               </label>
-              <div className="btn-row">
-                <select
-                  className="cg-select"
-                  value={docMode}
-                  onChange={(e) => setDocMode(e.target.value)}
-                  aria-label="Scope"
-                >
-                  <option value="missing">Missing notes only</option>
-                  <option value="all">All files</option>
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={docBusy}
-                  onClick={async () => {
-                    await persistBackends();
-                    try {
-                      await runDocument?.({ mode: docMode });
-                      setSideActionMsg("Document job started — watch the notification bell");
-                    } catch (err) {
-                      setSideActionMsg(err.message || String(err));
-                    }
-                  }}
-                >
-                  {docBusy ? "Documenting…" : "Document files…"}
-                </button>
+              <div className="btn-row settings-save-row">
                 <button type="button" className="btn btn-secondary" onClick={persistBackends}>
                   Save AI config
                 </button>
+              </div>
+
+              <div className="settings-doc-action">
+                <p className="settings-doc-action-hint">
+                  Runs on files in the <strong>current workspace graph</strong> — not a folder picker. Scope
+                  controls missing vs all notes; Guidelines dir above is only for the quality gate rubric.
+                </p>
+                <div className="btn-row settings-doc-action-row">
+                  <select
+                    className="cg-select"
+                    value={docMode}
+                    onChange={(e) => setDocMode(e.target.value)}
+                    aria-label="Document scope"
+                  >
+                    <option value="missing">Missing notes only</option>
+                    <option value="all">All files</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={docBusy}
+                    onClick={async () => {
+                      await persistBackends();
+                      try {
+                        await runDocument?.({ mode: docMode });
+                        setSideActionMsg("Document job started — watch the notification bell");
+                      } catch (err) {
+                        setSideActionMsg(err.message || String(err));
+                      }
+                    }}
+                  >
+                    {docBusy ? "Documenting…" : "Document files…"}
+                  </button>
+                </div>
               </div>
               {docMsg ? <p className="settings-action-msg">{docMsg}</p> : null}
             </fieldset>
@@ -914,12 +938,11 @@ export default function SettingsModal({
               className="settings-tab-panel"
             >
             <fieldset className="field-group">
-              <legend>Knowledge</legend>
-              <p className="settings-box-lede">
-                Import external conversations into AI threads and capture FS+CRG snapshots for
-                compare-only diffs. Independent of the scanned repo’s git branch — chats live in
-                this tool’s <code>chats.json</code>.
-              </p>
+              <legend>
+                <Tip text="Import external conversations into AI threads and capture FS+CRG snapshots for compare-only diffs. Independent of the scanned repo's git branch — chats live in this tool's chats.json.">
+                  Knowledge
+                </Tip>
+              </legend>
 
               <SectionHead
                 tip="Cursor: import only ~/.cursor/projects/<slug> agent-transcripts for the scanned graph root. LangSmith: pull project runs for browse/Trace. Re-import refreshes Cursor by id and drops threads from other repos; LangSmith skips duplicates. Validate checks key + project."
@@ -960,12 +983,9 @@ export default function SettingsModal({
                   onChange={(e) => patchBackend("langsmith", { tracing: e.target.checked })}
                 />
                 <span>
-                  <Tip text="Each AI Send creates a LangSmith run around /api/llm/chat and stores the run id on the thread (Trace + History). If credentials fail, the chat reply still saves.">
+                  <Tip text="Each AI Send creates a LangSmith run around /api/llm/chat and stores the run id on the thread (Trace + History). If credentials fail, the chat reply still saves.\nPush tracing for in-app sends — not Cursor→LangSmith export.">
                     Trace in-app chat to LangSmith
                   </Tip>
-                  <span className="settings-option-hint">
-                    Push tracing for in-app sends — not Cursor→LangSmith export.
-                  </span>
                 </span>
               </label>
               <div className="btn-row">

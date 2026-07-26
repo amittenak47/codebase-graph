@@ -4,7 +4,6 @@ import {
   fetchChatHistory,
   fetchCrgContext,
   fetchSemanticSearch,
-  importChats,
   restoreChatRevision,
 } from "../api";
 import {
@@ -22,10 +21,9 @@ import {
   upsertThread,
   visibleThreads,
 } from "../chats";
-import { loadLlmSettings, saveLlmSettings } from "../llmSettings";
+import { loadLlmSettings } from "../llmSettings";
 import { loadUiSettings } from "../uiSettings";
 import ChatMessageList from "./ChatMessageList";
-import ModelPicker from "./ModelPicker";
 
 function TraceBlock({ trace, hideTools = false }) {
   const [open, setOpen] = useState(false);
@@ -92,33 +90,24 @@ export default function AiChatPanel({
     }
     return counts;
   }, [threads]);
+  const visibleFilters = useMemo(
+    () => THREAD_FILTERS.filter((f) => f.id === "all" || filterCounts[f.id] > 0),
+    [filterCounts]
+  );
   const [activeId, setActiveId] = useState(filteredThreads[0]?.id || threads[0]?.id || null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [settings, setSettings] = useState(() => loadLlmSettings());
   const [history, setHistory] = useState([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const pinHandled = useRef(null);
 
   useEffect(() => {
-    const onStorage = (e) => {
-      if (e.key === "codebase-graph-llm" || e.key == null) setSettings(loadLlmSettings());
-    };
-    window.addEventListener("storage", onStorage);
-    window.addEventListener("codebase-graph-llm-changed", onStorage);
-    return () => {
-      window.removeEventListener("storage", onStorage);
-      window.removeEventListener("codebase-graph-llm-changed", onStorage);
-    };
-  }, []);
-
-  function setModel(model) {
-    const next = saveLlmSettings({ ...loadLlmSettings(), model });
-    setSettings(next);
-    window.dispatchEvent(new Event("codebase-graph-llm-changed"));
-  }
+    if (sourceFilter !== "all" && filterCounts[sourceFilter] === 0) {
+      setSourceFilter("all");
+    }
+  }, [sourceFilter, filterCounts]);
 
   useEffect(() => {
     if (!filteredThreads.some((t) => t.id === activeId)) {
@@ -196,7 +185,34 @@ export default function AiChatPanel({
 
   async function handleDelete() {
     if (!active) return;
-    await persist(deleteThread(chats, activeHome, active.id));
+    await handleDeleteThread(active);
+  }
+
+  async function handleDeleteThread(thread) {
+    if (!thread) return;
+    const home = homePathForThread(thread, pathKey);
+    await persist(deleteThread(chats, home, thread.id));
+    if (activeId === thread.id) {
+      const remaining = filteredThreads.filter((t) => t.id !== thread.id);
+      setActiveId(remaining[0]?.id || null);
+    }
+    setError("");
+  }
+
+  async function handleTogglePin(thread) {
+    if (!thread) return;
+    const home = homePathForThread(thread, pathKey);
+    const { homePath: _hp, ...stored } = thread;
+    await persist(
+      upsertThread(chats, home, {
+        ...stored,
+        pinned: !thread.pinned,
+      })
+    );
+  }
+
+  function isThreadManageable(thread) {
+    return threadSourceKey(thread) === "local";
   }
 
   async function handleRestore(revId) {
@@ -370,53 +386,27 @@ export default function AiChatPanel({
     <div className="ai-panel">
       <div className="ai-sidebar">
         <div className="ai-sidebar-top">
-          <button type="button" className="btn btn-primary btn-sm" onClick={handleNewThread}>
+          <button type="button" className="ai-new-thread-btn" onClick={handleNewThread}>
             New thread
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={busy}
-            title="Import Cursor agent transcripts for this graph repo only"
-            onClick={async () => {
-              setBusy(true);
-              setError("");
-              try {
-                const res = await importChats({ source: "cursor", path: "", limit: 30 });
-                if (res.chats) onChatsChange?.(res.chats);
-                if (!res.ok) setError(res.error || "Import failed");
-                else setError("");
-              } catch (err) {
-                setError(err.message || String(err));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            Import Cursor
-          </button>
         </div>
-        {isRepoRoot ? (
-          <p className="muted ai-root-hint">
-            Threads for this graph repo. Cursor imports match the scanned root only.
-          </p>
-        ) : (
-          <p className="muted ai-root-hint">File threads + Cursor imports for this graph repo.</p>
-        )}
-        <div className="ai-filter-row" role="toolbar" aria-label="Filter threads by source">
-          {THREAD_FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className={`ai-filter-chip${sourceFilter === f.id ? " is-active" : ""}`}
-              onClick={() => setSourceFilter(f.id)}
-              title={`${f.label} threads`}
+        {visibleFilters.length > 1 ? (
+          <label className="ai-filter-select">
+            <span className="sr-only">Filter threads by source</span>
+            <select
+              className="cg-select"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              aria-label="Filter threads by source"
             >
-              {f.label}
-              <span className="ai-filter-count">{filterCounts[f.id] ?? 0}</span>
-            </button>
-          ))}
-        </div>
+              {visibleFilters.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label} ({filterCounts[f.id] ?? 0})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <ul className="ai-thread-list">
           {filteredThreads.length === 0 && (
             <li className="muted">
@@ -429,40 +419,74 @@ export default function AiChatPanel({
           )}
           {filteredThreads.map((t) => {
             const ts = threadTimestamp(t);
+            const messageCount = t.messages?.length || 0;
+            const manageable = isThreadManageable(t);
+            const isActive = t.id === activeId;
             return (
-              <li key={`${t.homePath ?? pathKey}:${t.id}`}>
+              <li
+                key={`${t.homePath ?? pathKey}:${t.id}`}
+                className={`ai-thread-row${isActive ? " is-active" : ""}${t.pinned ? " is-pinned" : ""}`}
+              >
+                {manageable ? (
+                  <div className="ai-thread-actions">
+                    <button
+                      type="button"
+                      className={`ai-thread-action${t.pinned ? " is-active" : ""}`}
+                      title={t.pinned ? "Unpin thread" : "Pin to top"}
+                      aria-label={t.pinned ? "Unpin thread" : "Pin thread"}
+                      onClick={() => handleTogglePin(t)}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path
+                          d="M8 1.75v2M6 4.25h4M6.75 4.25 5.75 9.25h4.5L9.25 4.25M8 9.25V14"
+                          stroke="currentColor"
+                          strokeWidth="1.3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      className="ai-thread-action is-danger"
+                      title="Delete thread"
+                      aria-label="Delete thread"
+                      onClick={() => handleDeleteThread(t)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : null}
                 <button
                   type="button"
-                  className={`ai-thread-item${t.id === activeId ? " is-active" : ""}`}
+                  className={`ai-thread-item${manageable ? " has-actions" : ""}`}
                   onClick={() => setActiveId(t.id)}
                 >
                   <span className="ai-thread-title">{threadDisplayTitle(t)}</span>
                   <span className="ai-thread-meta">
-                    <span className={`ai-source-badge is-${threadSourceKey(t)}`}>
-                      {threadSourceKey(t)}
-                    </span>
-                    {t.homePath === "" && pathKey !== "" ? (
-                      <span className="ai-source-badge is-shared" title="Stored under repo root">
-                        shared
+                    <span className="ai-thread-meta-badges">
+                      <span className={`ai-source-badge is-${threadSourceKey(t)}`}>
+                        {threadSourceKey(t)}
                       </span>
-                    ) : null}
-                    {ts ? <span className="ai-thread-ts">{formatTs(ts)}</span> : null}
-                    <span>{t.messages?.length || 0} msgs</span>
+                      {t.pinned ? <span className="ai-source-badge is-pinned">pinned</span> : null}
+                      {t.homePath === "" && pathKey !== "" ? (
+                        <span className="ai-source-badge is-shared" title="Stored under repo root">
+                          shared
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="ai-thread-meta-detail">
+                      {ts ? <span className="ai-thread-ts">{formatTs(ts)}</span> : null}
+                      <span className="ai-thread-count">
+                        {messageCount} {messageCount === 1 ? "message" : "messages"}
+                      </span>
+                    </span>
                   </span>
                 </button>
               </li>
             );
           })}
         </ul>
-        <div className="ai-model-picker">
-          <span className="ai-model-provider muted">{settings.provider}</span>
-          <ModelPicker
-            provider={settings.provider}
-            value={settings.model || ""}
-            onChange={setModel}
-            compact
-          />
-        </div>
         <div className="ai-history">
           <button
             type="button"
@@ -489,7 +513,7 @@ export default function AiChatPanel({
                       <div>
                         <span className="ai-history-ts">{formatTs(rev.ts)}</span>
                         <span className="ai-history-meta">
-                          {rev.action === "delete" ? "deleted" : "saved"} · {rev.messageCount} msgs
+                          {rev.action === "delete" ? "deleted" : "saved"} · {rev.messageCount} {rev.messageCount === 1 ? "message" : "messages"}
                         </span>
                       </div>
                       <button

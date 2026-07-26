@@ -13,7 +13,8 @@ import { langFromName, formatDirStats } from "./lang";
 const ANIM_MS = 420;
 const DBL_MS = 320;
 const DBL_MOVE_PX = 6;
-/** Pack keeps zoom in the auto-fit band and only changes edge spacing. */
+/** Below this canvas width, box-select is hidden (pane too narrow to be useful). */
+const GRAPH_SELECT_MIN_WIDTH = 480;
 const PACK_ZOOM_MIN = 0.72;
 const PACK_ZOOM_MAX = 1.2;
 
@@ -71,6 +72,90 @@ function FileIcon({ x, y }) {
       />
       <path d="M7.5 1.4V5.5h4.1" fill="none" strokeWidth="1.25" strokeLinejoin="round" />
     </g>
+  );
+}
+
+function GvIconUp() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M8 12.5V4M4.5 7.5 8 4l3.5 3.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function GvIconHome() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 7.5 8 2.5l5.5 5M4 7v5.5h3V10h2v2.5h3V7"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function GvIconSelect() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3 5.5V3h2.5M10.5 3H13v2.5M13 10.5V13h-2.5M5.5 13H3v-2.5"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="m7 9 1.2 3L9.5 9.5 12.5 8 9.5 6.5 8.2 3.5 7 6.5 4 8z"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function GvIconPack() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="4.5" y="4.5" width="7" height="7" rx="0.8" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M2 5.5V3h2.5M14 5.5V3h-2.5M2 10.5V13h2.5M14 10.5V13h-2.5"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function GvIconFit() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function GvIconWindow() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.5" y="3.5" width="11" height="9" rx="1.2" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M2.5 6.5h11" stroke="currentColor" strokeWidth="1.2" />
+    </svg>
   );
 }
 
@@ -1139,6 +1224,10 @@ export default function GraphView({
       const wasTiny = prevW < 48 || prevH < 48;
       lastW = w;
       lastH = h;
+      if (w < GRAPH_SELECT_MIN_WIDTH && selectModeRef.current) {
+        setSelectMode(false);
+        setMarquee(null);
+      }
       clearTimeout(timer);
       timer = setTimeout(() => {
         if (w < 48 || h < 48) return;
@@ -1375,43 +1464,33 @@ export default function GraphView({
               <div className="graph-select-bar" aria-label="Navigate and select">
                 <button
                   type="button"
-                  className="gv-nav-btn"
+                  className="gv-nav-btn gv-nav-btn--icon"
                   disabled={!focusPath}
                   onClick={() => onFocus(parentPath(focusPath) ?? "")}
                   title="Focus parent directory"
                   aria-label="Up"
                 >
-                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M8 12.5V4M4.5 7.5 8 4l3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <span>Up</span>
+                  <GvIconUp />
                 </button>
                 <button
                   type="button"
-                  className="gv-nav-btn"
+                  className="gv-nav-btn gv-nav-btn--icon"
                   onClick={() => onFocusRoot?.()}
                   title="Focus repository root"
                   aria-label="Root"
                 >
-                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M2.5 7.5 8 2.5l5.5 5M4 7v5.5h3V10h2v2.5h3V7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <span>Root</span>
+                  <GvIconHome />
                 </button>
-                <span className="graph-nav-sep" aria-hidden="true" />
+                <span className="graph-nav-sep graph-nav-sep--select" aria-hidden="true" />
                 <button
                   type="button"
-                  className={`gv-nav-btn${selectMode ? " is-active" : ""}`}
+                  className={`gv-nav-btn gv-nav-btn--icon gv-nav-select${selectMode ? " is-active" : ""}`}
                   onClick={() => setSelectMode((v) => !v)}
                   title="Drag a box to select nodes (or hold Shift while dragging)"
                   aria-pressed={selectMode}
                   aria-label="Select"
                 >
-                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 5.5V3h2.5M10.5 3H13v2.5M13 10.5V13h-2.5M5.5 13H3v-2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                    <path d="m7 9 1.2 3L9.5 9.5 12.5 8 9.5 6.5 8.2 3.5 7 6.5 4 8z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-                  </svg>
-                  <span>Select</span>
+                  <GvIconSelect />
                 </button>
                 {multiSelected.size > 0 && (
                   <>
@@ -1436,151 +1515,155 @@ export default function GraphView({
                   </button>
                 )}
               </div>
-              <div className="gv-toolbar" role="toolbar" aria-label="Graph tools">
+              <div className="gv-toolbar gv-toolbar-view" role="toolbar" aria-label="Graph view">
                 <div className="gv-tool-group">
                   <button
                     type="button"
-                    className={`gv-tool-btn${packToFrame ? " is-active" : ""}`}
+                    className={`gv-tool-btn gv-tool-btn--icon${packToFrame ? " is-active" : ""}`}
                     onClick={() => onPackToFrameChange?.(!packToFrame)}
                     title="Pack layout into the frame (stays on until toggled off)"
+                    aria-label="Pack"
                     aria-pressed={packToFrame}
                   >
-                    Pack
+                    <GvIconPack />
                   </button>
                   <button
                     type="button"
-                    className="gv-tool-btn"
+                    className="gv-tool-btn gv-tool-btn--icon"
                     onClick={() => {
                       if (fitToWindow) onFitToWindowChange?.(false);
                       ignoreReleaseUntil.current = performance.now() + 220;
                       applyFit(true, "legible");
                     }}
                     title="One-shot: readable zoom"
+                    aria-label="Fit"
                   >
-                    Fit
+                    <GvIconFit />
                   </button>
                   <button
                     type="button"
-                    className="gv-tool-btn"
+                    className="gv-tool-btn gv-tool-btn--icon"
                     onClick={() => {
                       if (fitToWindow) onFitToWindowChange?.(false);
                       ignoreReleaseUntil.current = performance.now() + 220;
                       applyFit(true, "window");
                     }}
                     title="One-shot: fit entire graph in the window"
+                    aria-label="Window"
                   >
-                    Window
-                  </button>
-                </div>
-                <div className="gv-layout-wrap">
-                  <button
-                    type="button"
-                    className={`gv-tool-btn gv-tool-layout${layoutOpen ? " is-active" : ""}`}
-                    onClick={() => setLayoutOpen((v) => !v)}
-                    aria-expanded={layoutOpen}
-                    title="Layout spacing"
-                  >
-                    Layout
-                  </button>
-                  {layoutOpen ? (
-                    <div className="gv-layout-popover" role="dialog" aria-label="Layout">
-                      <div className="gv-layout-popover-head">
-                        <strong>Layout</strong>
-                        <span className="ov-muted">tree</span>
-                      </div>
-                      <label className="gv-inline" title="Horizontal spacing">
-                        <span>Stretch</span>
-                        <input
-                          type="range"
-                          min="0.5"
-                          max="6"
-                          step="0.1"
-                          value={spacingX}
-                          onChange={(e) => onSpacingXChange?.(Number(e.target.value))}
-                        />
-                        <span className="gv-field-val">{spacingX.toFixed(1)}</span>
-                      </label>
-                      <label className="gv-inline" title="Vertical spacing">
-                        <span>Rank gap</span>
-                        <input
-                          type="range"
-                          min="0.5"
-                          max="5"
-                          step="0.1"
-                          value={spacingY}
-                          onChange={(e) => onSpacingYChange?.(Number(e.target.value))}
-                        />
-                        <span className="gv-field-val">{spacingY.toFixed(1)}</span>
-                      </label>
-                      <label className="gv-inline" title="Depth rows">
-                        <span>Rows</span>
-                        <input
-                          type="range"
-                          min="1"
-                          max="6"
-                          step="1"
-                          value={maxDepthBelow}
-                          onChange={(e) => onMaxDepthChange?.(Number(e.target.value))}
-                        />
-                        <span className="gv-field-val">{maxDepthBelow}</span>
-                      </label>
-                      <div className="gv-layout-popover-foot">
-                        <button
-                          type="button"
-                          className="gv-tool-btn"
-                          onClick={() => onSaveLayoutPreset?.()}
-                          title="Save spacing as default"
-                        >
-                          Save preset
-                        </button>
-                        <button
-                          type="button"
-                          className="gv-link-btn"
-                          onClick={() => {
-                            if (packToFrame) onPackToFrameChange?.(false);
-                            if (fitToWindow) onFitToWindowChange?.(false);
-                            onResetLayoutPreset?.();
-                            pendingResetFit.current = true;
-                            ignoreReleaseUntil.current = performance.now() + 220;
-                            onResetOverrides?.();
-                            if (!overrides || !Object.keys(overrides).length) {
-                              pendingResetFit.current = false;
-                              applyFit(true, "legible", { forceLayout: true });
-                            }
-                          }}
-                        >
-                          Reset
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-                <div className="gv-tool-group gv-zoom-group">
-                  <button
-                    type="button"
-                    className="gv-tool-btn"
-                    aria-label="Zoom out"
-                    onClick={() => {
-                      const next = Math.max(0.15, Math.round((zoomRef.current - 0.01) * 100) / 100);
-                      setZoom(next);
-                    }}
-                  >
-                    −
-                  </button>
-                  <span className="gv-zoom-label">{Math.round(zoom * 100)}%</span>
-                  <button
-                    type="button"
-                    className="gv-tool-btn"
-                    aria-label="Zoom in"
-                    onClick={() => {
-                      const next = Math.min(2.5, Math.round((zoomRef.current + 0.01) * 100) / 100);
-                      setZoom(next);
-                    }}
-                  >
-                    +
+                    <GvIconWindow />
                   </button>
                 </div>
               </div>
+              <div className="gv-tools-row gv-tools-row-layout">
+                <button
+                  type="button"
+                  className={`gv-layout-fold${layoutOpen ? " is-active" : ""}`}
+                  onClick={() => setLayoutOpen((v) => !v)}
+                  aria-expanded={layoutOpen}
+                  title={layoutOpen ? "Fold layout controls" : "Expand layout controls"}
+                >
+                  <span aria-hidden="true">{layoutOpen ? "▾" : "▸"}</span>
+                  Layout
+                </button>
+              </div>
+              {layoutOpen ? (
+                <div className="gv-layout-panel" role="region" aria-label="Layout">
+                  <div className="gv-layout-panel-head">
+                    <strong>Layout</strong>
+                    <span className="ov-muted">tree spacing</span>
+                  </div>
+                  <label className="gv-inline" title="Horizontal spacing">
+                    <span>Stretch</span>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="6"
+                      step="0.1"
+                      value={spacingX}
+                      onChange={(e) => onSpacingXChange?.(Number(e.target.value))}
+                    />
+                    <span className="gv-field-val">{spacingX.toFixed(1)}</span>
+                  </label>
+                  <label className="gv-inline" title="Vertical spacing">
+                    <span>Rank gap</span>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="5"
+                      step="0.1"
+                      value={spacingY}
+                      onChange={(e) => onSpacingYChange?.(Number(e.target.value))}
+                    />
+                    <span className="gv-field-val">{spacingY.toFixed(1)}</span>
+                  </label>
+                  <label className="gv-inline" title="Depth rows">
+                    <span>Rows</span>
+                    <input
+                      type="range"
+                      min="1"
+                      max="6"
+                      step="1"
+                      value={maxDepthBelow}
+                      onChange={(e) => onMaxDepthChange?.(Number(e.target.value))}
+                    />
+                    <span className="gv-field-val">{maxDepthBelow}</span>
+                  </label>
+                  <div className="gv-tool-group gv-zoom-group gv-layout-panel-zoom">
+                    <button
+                      type="button"
+                      className="gv-tool-btn gv-tool-btn--icon"
+                      aria-label="Zoom out"
+                      onClick={() => {
+                        const next = Math.max(0.15, Math.round((zoomRef.current - 0.01) * 100) / 100);
+                        setZoom(next);
+                      }}
+                    >
+                      −
+                    </button>
+                    <span className="gv-zoom-label">{Math.round(zoom * 100)}%</span>
+                    <button
+                      type="button"
+                      className="gv-tool-btn gv-tool-btn--icon"
+                      aria-label="Zoom in"
+                      onClick={() => {
+                        const next = Math.min(2.5, Math.round((zoomRef.current + 0.01) * 100) / 100);
+                        setZoom(next);
+                      }}
+                    >
+                      +
+                    </button>
+                  </div>
+                  <div className="gv-layout-panel-foot">
+                    <button
+                      type="button"
+                      className="gv-tool-btn"
+                      onClick={() => onSaveLayoutPreset?.()}
+                      title="Save spacing as default"
+                    >
+                      Save preset
+                    </button>
+                    <button
+                      type="button"
+                      className="gv-link-btn"
+                      onClick={() => {
+                        if (packToFrame) onPackToFrameChange?.(false);
+                        if (fitToWindow) onFitToWindowChange?.(false);
+                        onResetLayoutPreset?.();
+                        pendingResetFit.current = true;
+                        ignoreReleaseUntil.current = performance.now() + 220;
+                        onResetOverrides?.();
+                        if (!overrides || !Object.keys(overrides).length) {
+                          pendingResetFit.current = false;
+                          applyFit(true, "legible", { forceLayout: true });
+                        }
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
