@@ -112,6 +112,20 @@ function IconOpenWorkspace() {
   );
 }
 
+function IconCopy() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="7" height="8" rx="1.2" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M3.5 10.5V3.7A1.2 1.2 0 0 1 4.7 2.5h5.8"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export default function Inspector({
   tree,
   rootName,
@@ -190,6 +204,8 @@ export default function Inspector({
   const [selBody, setSelBody] = useState("");
   const [ctxMenu, setCtxMenu] = useState(null);
   const [pendingAiPin, setPendingAiPin] = useState(null);
+  const [pathCopied, setPathCopied] = useState(false);
+  const pathCopyTimerRef = useRef(null);
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const ctxDisposable = useRef(null);
@@ -210,6 +226,28 @@ export default function Inspector({
   }, []);
 
   useEffect(() => () => clearEdgeListeners(), [clearEdgeListeners]);
+
+  useEffect(
+    () => () => {
+      if (pathCopyTimerRef.current) clearTimeout(pathCopyTimerRef.current);
+    },
+    []
+  );
+
+  const copySelectedPath = useCallback(async () => {
+    const text =
+      selectedPath != null && selectedPath !== ""
+        ? selectedPath
+        : rootName || ".";
+    try {
+      await navigator.clipboard.writeText(text);
+      setPathCopied(true);
+      if (pathCopyTimerRef.current) clearTimeout(pathCopyTimerRef.current);
+      pathCopyTimerRef.current = setTimeout(() => setPathCopied(false), 1400);
+    } catch {
+      setPathCopied(false);
+    }
+  }, [selectedPath, rootName]);
 
   const onEdgePointerDown = useCallback(
     (ev) => {
@@ -831,6 +869,15 @@ export default function Inspector({
                   </span>
                 </h3>
                 <div className="ide-header-quick-actions">
+                  <button
+                    type="button"
+                    className={`ide-header-btn${pathCopied ? " is-active" : ""}`}
+                    onClick={copySelectedPath}
+                    title={pathCopied ? "Copied path" : "Copy path"}
+                    aria-label={pathCopied ? "Copied path" : "Copy path"}
+                  >
+                    <IconCopy />
+                  </button>
                   {kind === "dir" ? (
                     <>
                       <button

@@ -4225,6 +4225,88 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
 }
 
+.settings-doc-action > .settings-subhead {
+  margin-top: 0;
+}
+
+.settings-doc-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.settings-doc-plan-row {
+  display: grid;
+  grid-template-columns: 5.5rem 1fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.settings-doc-plan-row.field {
+  margin: 0;
+}
+
+.settings-doc-plan-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.settings-doc-plan-summary {
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.settings-doc-plan-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink-secondary);
+}
+
+.settings-doc-plan-summary > p {
+  margin: 0 0 6px;
+}
+
+.settings-doc-plan-summary > p:last-child {
+  margin-bottom: 0;
+}
+
+.settings-doc-plan-skips {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--muted) 92%, var(--ink-secondary));
+}
+
+.settings-doc-plan-meta {
+  margin-top: 8px !important;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  font-size: 11px;
+}
+
+.settings-doc-plan-meta strong {
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.settings-doc-footnote {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.settings-doc-footnote code {
+  font-size: 10px;
+}
+
 .settings-doc-action-hint {
   margin: 0 0 10px;
   font-size: 12px;
@@ -4245,8 +4327,9 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
 }
 
 .settings-doc-action-row > select.cg-select {
-  flex: 1 1 12rem;
+  flex: 1 1 100%;
   min-width: 0;
+  width: 100%;
 }
 
 .settings-doc-action-row > .btn-primary {
@@ -4487,6 +4570,36 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   font-size: var(--type-xs);
   color: var(--accent-ink);
   line-height: 1.4;
+}
+
+.settings-action-msg.is-error {
+  color: var(--danger, #e85d5d);
+}
+
+.settings-action-msg.is-ok {
+  color: var(--success, #5dba7a);
+}
+
+.settings-llm-test {
+  margin: 4px 0 10px;
+}
+
+.settings-llm-test-row {
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-llm-test-row > .btn {
+  flex: 0 0 auto;
+}
+
+.settings-llm-test-hint {
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.settings-llm-test-hint code {
+  font-size: 10px;
 }
 
 .settings-action-list {

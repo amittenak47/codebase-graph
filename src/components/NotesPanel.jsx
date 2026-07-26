@@ -8,6 +8,7 @@ import {
   pathNoteKey,
   selectionNoteKey,
 } from "../notes";
+import { buildFlatIndex } from "../graph/layout";
 import MarkdownBody from "./MarkdownBody";
 import SettingsTip from "./SettingsTip";
 
@@ -83,19 +84,19 @@ export default function NotesPanel({
 
   const orphanNotes = useMemo(() => {
     if (!notes || typeof notes !== "object") return [];
+    // data.json tree nodes only have name/kind — reconstruct repo-relative paths
+    // the same way the graph does (buildFlatIndex), not node.path (which is absent).
     const pathsInTree = new Set();
-    const walk = (node) => {
-      if (!node) return;
-      if (typeof node.path === "string") pathsInTree.add(node.path);
-      for (const c of node.children || []) walk(c);
-    };
-    if (tree) walk(tree);
+    if (tree) {
+      for (const entry of buildFlatIndex(tree)) {
+        if (entry.path) pathsInTree.add(entry.path);
+      }
+    }
     const items = [];
     for (const [k, note] of Object.entries(notes)) {
       if (!note || typeof note !== "object") continue;
       if (k.startsWith("gh:") || k.startsWith("sel:")) continue;
       if (pathsInTree.has(k) || k === "") continue;
-      // Path note whose file is missing from this branch's graph.
       items.push({ key: k, note, gitBadge: formatGitBadge(note.git) });
     }
     items.sort((a, b) => String(a.key).localeCompare(String(b.key)));
@@ -432,7 +433,7 @@ export default function NotesPanel({
           ) : null}
           {orphanNotes.length > 0 ? (
             <div className="notes-orphan-block">
-              <p className="section-label">Orphan notes (path missing on this branch)</p>
+              <p className="section-label">Orphan notes (path missing from graph)</p>
               <ul className="notes-orphan-list">
                 {orphanNotes
                   .filter((item) => gitScope === "all" || matchesCurrentGit(item.note?.git, gitRef))

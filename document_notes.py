@@ -23,7 +23,6 @@ NOTES_PATH = TOOL_DIR / "notes.json"
 NOTES_DB_PATH = notes_store.NOTES_DB_PATH
 
 MAX_FILE_CHARS = 24_000
-MAX_PATHS_DEFAULT = 200
 BINARY_EXTS = frozenset(
     {
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif",
@@ -122,7 +121,8 @@ def _walk_tree(node: dict[str, Any], prefix: str, out: list[str]) -> None:
             out.append(child_base)
 
 
-def list_file_paths_from_data(limit: int = MAX_PATHS_DEFAULT) -> list[str]:
+def list_file_paths_from_data(directory: str | None = None) -> list[str]:
+    """List text file paths from data.json (full tree; optional directory prefix)."""
     if not DATA_PATH.is_file():
         return []
     try:
@@ -144,19 +144,20 @@ def list_file_paths_from_data(limit: int = MAX_PATHS_DEFAULT) -> list[str]:
     else:
         _walk_tree(tree, "", raw)
 
+    prefix = (directory or "").replace("\\", "/").strip("/")
     seen: set[str] = set()
     files: list[str] = []
     for p in raw:
         p = (p or "").replace("\\", "/").lstrip("/")
         if not p or p in seen:
             continue
+        if prefix and not (p == prefix or p.startswith(prefix + "/")):
+            continue
         ext = p.rsplit(".", 1)[-1].lower() if "." in Path(p).name else ""
         if ext in BINARY_EXTS:
             continue
         seen.add(p)
         files.append(p)
-        if len(files) >= limit:
-            break
     return files
 
 
@@ -282,12 +283,14 @@ def _run_document_job(
         is_update = mode == "update"
         if mode == "selected" and paths:
             targets = [p.replace("\\", "/").lstrip("/") for p in paths if p]
+            targets = filter_paths_by_directory(targets, directory)
         else:
-            targets = list_file_paths_from_data()
+            # Prefer directory-scoped listing so prefix jobs don't depend on
+            # whole-repo walk order (serial LLM — no batch size window).
+            targets = list_file_paths_from_data(directory=directory)
             if paths:
                 allow = {p.replace("\\", "/").lstrip("/") for p in paths}
                 targets = [p for p in targets if p in allow]
-            targets = filter_paths_by_directory(targets, directory)
 
         if mode == "missing":
             targets = [
@@ -306,6 +309,33 @@ def _run_document_job(
             targets = [p for p in targets if not _note_is_locked(existing.get(p))]
 
         verb = "Updating" if is_update else "Documenting"
+        if not targets:
+            scope = (directory or "").replace("\\", "/").strip("/") or "workspace"
+            why = (
+                f"No files matched scope “{scope}”"
+                + (
+                    " (check the folder path, or re-scan if the graph is stale)."
+                    if directory
+                    else " in the scanned graph."
+                )
+            )
+            _set_job(
+                running=False,
+                total=0,
+                done=0,
+                written=0,
+                skipped=0,
+                failed=0,
+                message=why,
+                ok=True,
+                error=None,
+                finished_at=_utc_now(),
+                current_path=None,
+                op="update" if is_update else "document",
+            )
+            _log(why)
+            return
+
         _set_job(
             total=len(targets),
             done=0,

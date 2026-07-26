@@ -194,14 +194,30 @@ export async function restoreChatRevision(id) {
 
 /** Proxy chat completion through the local server (avoids browser CORS). */
 export async function chatCompletion({ provider, baseUrl, apiKey, model, messages }) {
-  const r = await fetch("/api/llm/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider, baseUrl, apiKey, model, messages }),
-  });
+  let r;
+  try {
+    r = await fetch("/api/llm/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, baseUrl, apiKey, model, messages }),
+    });
+  } catch (err) {
+    throw new Error(formatApiFetchError(err, "LLM chat"));
+  }
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `LLM request failed (${r.status})`);
   return payload;
+}
+
+/** Send a one-word prompt to verify provider + model + app server. */
+export async function testLlmConnection({ provider, baseUrl, apiKey, model }) {
+  return chatCompletion({
+    provider,
+    baseUrl,
+    apiKey,
+    model,
+    messages: [{ role: "user", content: "test" }],
+  });
 }
 
 export async function fetchCrgStatus() {
@@ -367,21 +383,44 @@ export async function startDocumentNotes({
   directory = null,
   llm = null,
 } = {}) {
-  const r = await fetch("/api/notes/document", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode, paths, directory, llm }),
-  });
+  let r;
+  try {
+    r = await fetch("/api/notes/document", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, paths, directory, llm }),
+    });
+  } catch (err) {
+    throw new Error(formatApiFetchError(err, "Document job"));
+  }
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Document notes failed (${r.status})`);
   return payload;
 }
 
 export async function fetchDocumentNotesStatus() {
-  const r = await fetch("/api/notes/document/status");
+  let r;
+  try {
+    r = await fetch("/api/notes/document/status");
+  } catch (err) {
+    throw new Error(formatApiFetchError(err, "Document status"));
+  }
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Document status failed (${r.status})`);
   return payload.job || payload;
+}
+
+/** Turn browser "Failed to fetch" into a actionable server-vs-LLM hint. */
+export function formatApiFetchError(err, context = "Request") {
+  const msg = err?.message || String(err) || "Failed to fetch";
+  if (/failed to fetch|networkerror|connection closed|load failed|fetch failed/i.test(msg)) {
+    return (
+      `${context}: cannot reach python server.py (:8765). ` +
+      "Start it with `python server.py` (or `npm run serve`). " +
+      "Your chat LLM Base URL is separate — a running local model does not replace the app server."
+    );
+  }
+  return msg;
 }
 
 export async function fetchGithubStatus() {

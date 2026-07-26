@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   compareSnapshots,
@@ -21,6 +21,7 @@ import {
   saveGraphCache,
   switchGitBranch,
   syncGithub,
+  testLlmConnection,
   validateLangsmith,
 } from "../api";
 import { loadLlmSettings, providerPresets, saveLlmSettings } from "../llmSettings";
@@ -104,6 +105,10 @@ export default function SettingsModal({
   const [ccStatus, setCcStatus] = useState(null);
   const [serenaStatus, setSerenaStatus] = useState(null);
   const [sideActionMsg, setSideActionMsg] = useState("");
+  const [docLocalMsg, setDocLocalMsg] = useState("");
+  const [llmTestBusy, setLlmTestBusy] = useState(false);
+  const [llmTestMsg, setLlmTestMsg] = useState("");
+  const [llmTestIsError, setLlmTestIsError] = useState(false);
   const [docMode, setDocMode] = useState("missing");
   const [docTarget, setDocTarget] = useState("workspace");
   const [docDirectory, setDocDirectory] = useState("");
@@ -134,11 +139,69 @@ export default function SettingsModal({
   const docGenOverride = (backends?.document?.generator_model || "").trim();
   const docUsesChatModel = !docGenOverride || docGenOverride === chatModel;
 
+  const docScopeLabel =
+    docTarget === "directory"
+      ? docDirectory.trim()
+        ? `Directory: ${docDirectory.trim().replace(/\\/g, "/")}`
+        : "Directory (pick a path below)"
+      : "Full workspace";
+
+  const docActionMeta = useMemo(() => {
+    switch (docMode) {
+      case "all":
+        return {
+          title: "Document · all unlocked",
+          summary: "Write or overwrite documentation notes for every file in scope that is not locked.",
+          skips: "Skips locked notes and leaves them unchanged.",
+          button: "Document files…",
+          busy: "Documenting…",
+        };
+      case "update":
+        return {
+          title: "Update · existing notes",
+          summary:
+            "Re-read each unlocked note plus the current source file, then ask the LLM to revise the note.",
+          skips: "Skips locked notes and paths with no note yet.",
+          button: "Update notes…",
+          busy: "Updating…",
+        };
+      default:
+        return {
+          title: "Document · missing only",
+          summary: "Create documentation notes only for paths in scope that do not have a note yet.",
+          skips: "Skips paths that already have a note (locked or not).",
+          button: "Document files…",
+          busy: "Documenting…",
+        };
+    }
+  }, [docMode]);
+
+  const docStatusMsg = docMsg || docLocalMsg;
+  const docStatusIsError = (() => {
+    const m = (docStatusMsg || "").trim();
+    if (!m) return false;
+    if (/cannot reach|failed to fetch|LLM unreachable/i.test(m)) return true;
+    // "Done · wrote 6 · skipped 0 · failed 0" — only error if failed > 0
+    if (/^Done\b/i.test(m)) {
+      const n = Number((m.match(/\bfailed\s+(\d+)\b/i) || [])[1] || 0);
+      return n > 0;
+    }
+    if (/\berror\b|^Fail\b|failed to start/i.test(m)) return true;
+    return false;
+  })();
+  const docStatusIsOk =
+    Boolean(docStatusMsg) &&
+    !docStatusIsError &&
+    (/^Done\b/i.test(docStatusMsg.trim()) || /job started/i.test(docStatusMsg));
+
   useEffect(() => {
     if (!open) return;
     setForm(loadLlmSettings());
     setUi(loadUiSettings());
     setSideActionMsg("");
+    setDocLocalMsg("");
+    setLlmTestMsg("");
+    setLlmTestIsError(false);
     setSnapCompare(null);
     if (focusPath) {
       setDocDirectory((prev) => prev || focusPath);
@@ -924,6 +987,54 @@ export default function SettingsModal({
                 onChange={(model) => setForm({ ...form, model })}
               />
 
+              <div className="settings-llm-test">
+                <div className="btn-row settings-llm-test-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={llmTestBusy || !(form.model || "").trim()}
+                    onClick={async () => {
+                      setLlmTestMsg("");
+                      setLlmTestIsError(false);
+                      setLlmTestBusy(true);
+                      const started = performance.now();
+                      try {
+                        const result = await testLlmConnection({
+                          provider: form.provider,
+                          baseUrl: form.baseUrl,
+                          apiKey: form.apiKey,
+                          model: form.model,
+                        });
+                        const ms = Math.round(performance.now() - started);
+                        const text = (result.content || "").trim() || "(empty response)";
+                        const preview =
+                          text.length > 140 ? `${text.slice(0, 140).trimEnd()}…` : text;
+                        setLlmTestMsg(`OK (${ms} ms) — ${preview}`);
+                        setLlmTestIsError(false);
+                      } catch (err) {
+                        setLlmTestMsg(err.message || String(err));
+                        setLlmTestIsError(true);
+                      } finally {
+                        setLlmTestBusy(false);
+                      }
+                    }}
+                  >
+                    {llmTestBusy ? "Testing…" : "Test LLM"}
+                  </button>
+                  <span className="settings-llm-test-hint muted">
+                    Sends &quot;test&quot; via <code>python server.py</code> → your Base URL
+                  </span>
+                </div>
+                {llmTestMsg ? (
+                  <p
+                    className={`settings-action-msg${llmTestIsError ? " is-error" : " is-ok"}`}
+                    role={llmTestIsError ? "alert" : "status"}
+                  >
+                    {llmTestMsg}
+                  </p>
+                ) : null}
+              </div>
+
               {form.provider === "openai" && (
                 <label className="field">
                   <span>
@@ -1029,51 +1140,65 @@ export default function SettingsModal({
               </div>
 
               <div className="settings-doc-action">
-                <p className="settings-doc-action-hint">
-                  <strong>Document</strong> writes new notes (missing or all unlocked).{" "}
-                  <strong>Update</strong> re-reads existing notes with the current source and
-                  revises them. LLM notes are saved <strong>locked</strong> (read-only until you
-                  unlock). Locked notes are always skipped. Guidelines dir is only for the quality
-                  gate rubric.
-                </p>
-                <div className="btn-row settings-doc-action-row">
-                  <select
-                    className="cg-select"
-                    value={docTarget}
-                    onChange={(e) => setDocTarget(e.target.value)}
-                    aria-label="Document target"
-                  >
-                    <option value="workspace">Full workspace</option>
-                    <option value="directory">Directory…</option>
-                  </select>
-                  <select
-                    className="cg-select"
-                    value={docMode}
-                    onChange={(e) => setDocMode(e.target.value)}
-                    aria-label="Document action"
-                  >
-                    <option value="missing">Document · missing only</option>
-                    <option value="all">Document · all unlocked</option>
-                    <option value="update">Update · existing notes</option>
-                  </select>
+                <p className="settings-subhead">Run job</p>
+                <div className="settings-doc-plan">
+                  <div className="settings-doc-plan-row">
+                    <span className="settings-doc-plan-label">Scope</span>
+                    <select
+                      className="cg-select"
+                      value={docTarget}
+                      onChange={(e) => setDocTarget(e.target.value)}
+                      aria-label="Document scope"
+                    >
+                      <option value="workspace">Full workspace — entire scanned tree</option>
+                      <option value="directory">Directory — one folder prefix</option>
+                    </select>
+                  </div>
+                  {docTarget === "directory" ? (
+                    <label className="field settings-doc-plan-row">
+                      <span className="settings-doc-plan-label">
+                        <Tip text="Relative path under the scanned repo (e.g. src/components). Seeded from graph focus when Settings opens.">
+                          Folder path
+                        </Tip>
+                      </span>
+                      <input
+                        className="cg-input"
+                        value={docDirectory}
+                        onChange={(e) => setDocDirectory(e.target.value)}
+                        placeholder={focusPath || "src/components"}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </label>
+                  ) : null}
+                  <div className="settings-doc-plan-row">
+                    <span className="settings-doc-plan-label">Action</span>
+                    <select
+                      className="cg-select"
+                      value={docMode}
+                      onChange={(e) => setDocMode(e.target.value)}
+                      aria-label="Document action"
+                    >
+                      <option value="missing">Document · missing only</option>
+                      <option value="all">Document · all unlocked</option>
+                      <option value="update">Update · existing notes</option>
+                    </select>
+                  </div>
+                  <div className="settings-doc-plan-summary">
+                    <p className="settings-doc-plan-title">{docActionMeta.title}</p>
+                    <p>{docActionMeta.summary}</p>
+                    <p className="settings-doc-plan-skips">{docActionMeta.skips}</p>
+                    <p className="settings-doc-plan-meta">
+                      Scope: <strong>{docScopeLabel}</strong>
+                      {" · "}
+                      Model:{" "}
+                      <strong>{docUsesChatModel ? chatModel || "set Model above" : docGenOverride}</strong>
+                      {" · "}
+                      Notes saved <strong>locked</strong> (read-only until Unlock in Notes)
+                    </p>
+                  </div>
                 </div>
-                {docTarget === "directory" ? (
-                  <label className="field" style={{ marginTop: 8 }}>
-                    <span>
-                      <Tip text={"Relative path under the scanned workspace (e.g. src/components).\nSeeded from the graph focus folder when Settings opens."}>
-                        Directory
-                      </Tip>
-                    </span>
-                    <input
-                      value={docDirectory}
-                      onChange={(e) => setDocDirectory(e.target.value)}
-                      placeholder={focusPath || "src/components"}
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </label>
-                ) : null}
-                <div className="btn-row settings-doc-action-row" style={{ marginTop: 8 }}>
+                <div className="btn-row settings-doc-action-row">
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -1081,32 +1206,40 @@ export default function SettingsModal({
                       docBusy || (docTarget === "directory" && !docDirectory.trim())
                     }
                     onClick={async () => {
+                      setDocLocalMsg("");
                       await persistBackends();
                       const directory =
                         docTarget === "directory" ? docDirectory.trim().replace(/\\/g, "/") : null;
                       try {
                         await runDocument?.({ mode: docMode, directory });
-                        setSideActionMsg(
+                        setDocLocalMsg(
                           docMode === "update"
                             ? "Update job started — watch the notification bell"
                             : "Document job started — watch the notification bell"
                         );
                       } catch (err) {
-                        setSideActionMsg(err.message || String(err));
+                        setDocLocalMsg(err.message || String(err));
                       }
                     }}
                   >
-                    {docBusy
-                      ? docMode === "update"
-                        ? "Updating…"
-                        : "Documenting…"
-                      : docMode === "update"
-                        ? "Update notes…"
-                        : "Document files…"}
+                    {docBusy ? docActionMeta.busy : docActionMeta.button}
                   </button>
                 </div>
+                {docStatusMsg ? (
+                  <p
+                    className={`settings-action-msg${
+                      docStatusIsError ? " is-error" : docStatusIsOk ? " is-ok" : ""
+                    }`}
+                    role={docStatusIsError ? "alert" : "status"}
+                  >
+                    {docStatusMsg}
+                  </p>
+                ) : null}
+                <p className="settings-doc-footnote muted">
+                  Requires <code>python server.py</code> on :8765 (proxied from Vite in dev). Quality
+                  gate guidelines dir applies only when the gate is enabled above.
+                </p>
               </div>
-              {docMsg ? <p className="settings-action-msg">{docMsg}</p> : null}
             </fieldset>
             </div>
             ) : null}
