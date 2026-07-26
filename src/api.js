@@ -359,6 +359,17 @@ export async function importChats({ source, path = "", limit = 20, transcriptsDi
   return payload;
 }
 
+export async function validateLangsmith({ apiKey, project } = {}) {
+  const r = await fetch("/api/langsmith/validate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiKey, project }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `LangSmith validate failed (${r.status})`);
+  return payload;
+}
+
 export async function fetchSnapshots() {
   const r = await fetch("/api/snapshots");
   const payload = await r.json().catch(() => ({}));

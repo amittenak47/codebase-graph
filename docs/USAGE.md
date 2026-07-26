@@ -69,9 +69,32 @@ Hide nodes from the inspector; unhide from the toolbar.
 
 ## Chat import & traces
 
-- Settings → **Knowledge** → **Import Cursor** / **Import LangSmith** (or AI panel **Import Cursor**) loads threads into `chats.json` under path `""` (repo root) by default, with optional `trace` (tool calls / runs).
-- Thread list shows a **source** badge (`cursor` / `langsmith`). Expand **Trace** under assistant turns when present.
-- LangSmith needs `backends.json` `langsmith.api_key` + `project` (or env `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT`).
+### Configure Cursor + LangSmith
+
+1. **Cursor transcripts** live under `~/.cursor/projects/<project>/agent-transcripts/*.jsonl`. Settings → **Knowledge** → **Import Cursor** (or AI panel **Import Cursor**) scans recent projects and imports into repo-root threads (`path: ""`).
+2. **LangSmith** (pull-import + optional push-tracing):
+   - Settings → **Knowledge** → paste **API key** + **project** name (must match a LangSmith tracing project / session name exactly, e.g. from the LangSmith Projects list). Or set `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT`.
+   - **Save config**, then **Validate** — should report `LangSmith OK`, the resolved project, and an optional sample run name.
+   - **Import LangSmith** pulls recent runs into root threads with `source: langsmith` and a `trace`.
+3. **Trace in-app chat to LangSmith** (optional): enable the toggle, Save, then AI → **Send**. The reply stores `trace.runs[].id` on the thread; expand **Trace** under the assistant message. Open **History** to confirm a SQLite revision was saved with the thread.
+
+### Shared Cursor threads
+
+- Root Cursor imports appear in **every** AI tab (Inspector file AI and Assistant Ask), marked **cursor** + **shared** when you are on a file.
+- Sidebar filters: **All / Local / Cursor / LangSmith**.
+- Messages render as readable text (not raw JSON). Tool calls are mini-cards with expandable input/output; an eye icon shows leftover metadata.
+- Timestamps from Cursor `<timestamp>` tags appear on messages and thread rows; titles prefer the first user query (not the UUID filename).
+- File-local threads stay path-scoped. New / Send always write to the current path (or the shared thread’s home path if you reply inside a shared Cursor thread).
+- Re-import refreshes existing Cursor threads by `externalId` (`cursor:<abspath>`) and skips LangSmith dupes (`langsmith:<runId>`).
+
+### Branch invariance
+
+Chat import and display are **not tied to the scanned repo’s git branch**. Transcripts come from Cursor’s `agent-transcripts` folders; `chats.json` lives in the tool directory (`codebase-graph/`). Switching branches in Servo (or any scanned root) does not hide or remount these threads.
+
+### Notes
+
+- Thread list shows a **source** badge (`cursor` / `langsmith` / `local`). Expand **Trace** when present.
+- LangSmith key is used for **import** and optional **in-app tracing** — it does not push Cursor IDE chats to smith.langchain.com.
 
 ## Snapshots
 
@@ -83,4 +106,4 @@ The bell next to Settings collects toasts, CRG Build / Update / Embed progress, 
 
 ## AI chat
 
-Settings → **AI** → Chat provider: OpenAI-compatible or Ollama (frontier + local model presets). Keys stay in the browser; requests go through the local Python server.
+Settings → **AI** → Chat provider: OpenAI-compatible or Ollama (frontier + local model presets). Keys stay in the browser; requests go through the local Python server. Optional LangSmith tracing is under Settings → **Knowledge** (see Chat import & traces).

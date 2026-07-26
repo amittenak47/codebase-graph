@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   compareSnapshots,
@@ -12,10 +12,18 @@ import {
   indexClaudeContext,
   saveBackends,
   syncGithub,
+  validateLangsmith,
 } from "../api";
 import { loadLlmSettings, providerPresets, saveLlmSettings } from "../llmSettings";
 import { loadUiSettings, saveUiSettings } from "../uiSettings";
 import ModelPicker from "./ModelPicker";
+
+const SETTINGS_TABS = [
+  { id: "workspace", label: "Workspace" },
+  { id: "indexing", label: "Indexing" },
+  { id: "ai", label: "AI" },
+  { id: "knowledge", label: "Knowledge" },
+];
 
 function StatusLine({ label, value, metrics = false }) {
   return (
@@ -26,21 +34,175 @@ function StatusLine({ label, value, metrics = false }) {
   );
 }
 
-/** Compact label + hover tooltip (replaces long inline field-hints). */
+/**
+ * Label + ? popover. Always portaled to document.body with fixed coords
+ * clamped inside the viewport (never clipped by the Settings modal).
+ */
 function Tip({ text, children }) {
+  const tipId = useId();
+  const markRef = useRef(null);
+  const popRef = useRef(null);
+  const closeTimer = useRef(null);
+  const stickyRef = useRef(false);
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState({ top: 0, left: 0, width: 320 });
+
+  function clearClose() {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }
+
+  function closeTip() {
+    clearClose();
+    stickyRef.current = false;
+    setOpen(false);
+  }
+
+  function scheduleClose() {
+    if (stickyRef.current) return;
+    clearClose();
+    closeTimer.current = setTimeout(() => {
+      if (!stickyRef.current) setOpen(false);
+    }, 180);
+  }
+
+  function openTip({ sticky = false } = {}) {
+    clearClose();
+    if (sticky) stickyRef.current = true;
+    setOpen(true);
+  }
+
+  useLayoutEffect(() => {
+    if (!open || !markRef.current) return;
+
+    const place = () => {
+      const mark = markRef.current?.getBoundingClientRect();
+      const pop = popRef.current;
+      if (!mark) return;
+      const pad = 12;
+      const width = Math.min(360, window.innerWidth - pad * 2);
+      // Measure after width applied via state; use estimated height first pass.
+      const height = Math.max(pop?.offsetHeight || 0, 72);
+      let left = mark.left + mark.width / 2 - width / 2;
+      left = Math.max(pad, Math.min(left, window.innerWidth - width - pad));
+
+      const belowTop = mark.bottom + 10;
+      const aboveTop = mark.top - 10 - height;
+      let top;
+      if (belowTop + height <= window.innerHeight - pad) {
+        top = belowTop;
+      } else if (aboveTop >= pad) {
+        top = aboveTop;
+      } else {
+        top = Math.max(pad, Math.min(belowTop, window.innerHeight - height - pad));
+      }
+      setCoords({ top, left, width });
+    };
+
+    place();
+    const raf = requestAnimationFrame(place);
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, text]);
+
+  useEffect(() => () => clearClose(), []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") closeTip();
+    };
+    const onPtr = (e) => {
+      const t = e.target;
+      if (markRef.current?.contains(t) || popRef.current?.contains(t)) return;
+      closeTip();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPtr, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPtr, true);
+    };
+  }, [open]);
+
+  const lines = String(text || "")
+    .split(/\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   return (
     <span className="settings-tip">
       {children}
-      <button
-        type="button"
-        className="settings-tip-mark"
-        title={text}
-        aria-label={text}
-        tabIndex={-1}
-      >
-        ?
-      </button>
+      <span className="settings-tip-wrap">
+        <button
+          ref={markRef}
+          type="button"
+          className="settings-tip-mark"
+          aria-label="More info"
+          aria-describedby={open ? tipId : undefined}
+          aria-expanded={open}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onMouseEnter={() => openTip()}
+          onMouseLeave={scheduleClose}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (stickyRef.current && open) closeTip();
+            else openTip({ sticky: true });
+          }}
+        >
+          ?
+        </button>
+        {open
+          ? createPortal(
+              <div
+                ref={popRef}
+                id={tipId}
+                role="tooltip"
+                className="settings-tip-pop"
+                style={{
+                  top: coords.top,
+                  left: coords.left,
+                  width: coords.width,
+                }}
+                onMouseEnter={() => {
+                  clearClose();
+                  setOpen(true);
+                }}
+                onMouseLeave={scheduleClose}
+              >
+                {lines.map((line, i) => (
+                  <p key={i} className="settings-tip-text">
+                    {line}
+                  </p>
+                ))}
+              </div>,
+              document.body
+            )
+          : null}
+      </span>
     </span>
+  );
+}
+
+function SectionHead({ tip, children, desc }) {
+  return (
+    <>
+      <div className="settings-subhead">
+        {tip ? <Tip text={tip}>{children}</Tip> : children}
+      </div>
+      {desc ? <p className="settings-subhead-desc">{desc}</p> : null}
+    </>
   );
 }
 
@@ -78,6 +240,7 @@ export default function SettingsModal({
   crgJob,
   documentJob,
   onNotesChange,
+  onChatsChange,
 }) {
   const [form, setForm] = useState(() => loadLlmSettings());
   const [ui, setUi] = useState(() => loadUiSettings());
@@ -91,6 +254,7 @@ export default function SettingsModal({
   const [snapA, setSnapA] = useState("");
   const [snapB, setSnapB] = useState("");
   const [snapCompare, setSnapCompare] = useState(null);
+  const [tab, setTab] = useState("workspace");
 
   const crg = crgJob?.crg ?? null;
   const crgBusy = crgJob?.busy ?? false;
@@ -195,10 +359,37 @@ export default function SettingsModal({
           </button>
         </div>
         <form className="modal-form" onSubmit={handleSave}>
+          <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+            {SETTINGS_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                id={`settings-tab-${t.id}`}
+                aria-selected={tab === t.id}
+                aria-controls={`settings-panel-${t.id}`}
+                className={`settings-tab${tab === t.id ? " is-active" : ""}`}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
           <div className="modal-body">
-            {/* ── Workspace ───────────────────────────────────────── */}
+            {/* ── Workspace + GitHub ──────────────────────────────── */}
+            {tab === "workspace" ? (
+            <div
+              id="settings-panel-workspace"
+              role="tabpanel"
+              aria-labelledby="settings-tab-workspace"
+              className="settings-tab-panel is-split"
+            >
             <fieldset className="field-group">
               <legend>Workspace</legend>
+              <p className="settings-box-lede">
+                UI behavior only — how files open and whether CRG edges draw on the graph. Does not
+                build indexes or call LLMs.
+              </p>
               <label className="toggle-field">
                 <input
                   type="checkbox"
@@ -208,9 +399,12 @@ export default function SettingsModal({
                   }
                 />
                 <span>
-                  <Tip text="Off keeps you on Graph; files still open in Workspace. Graph double-click always docks without leaving Graph.">
+                  <Tip text="On: open a file and jump to the Files workspace. Off: stay on Graph (file still opens in panes/Inspector). Graph double-click always docks without leaving Graph.">
                     Switch to Workspace when opening a file
                   </Tip>
+                  <span className="settings-option-hint">
+                    Controls the Graph ↔ Files stage toggle when a file is selected.
+                  </span>
                 </span>
               </label>
               <label className="toggle-field">
@@ -222,22 +416,81 @@ export default function SettingsModal({
                   }
                 />
                 <span>
-                  <Tip text="When a file is selected on the graph, draw CRG import edges as an overlay.">
+                  <Tip text="Draw CRG import/dependency edges on the file graph when a node is selected. Needs Indexing → CRG Build. Turn off on huge graphs if it feels noisy.">
                     Show import edges on file graph
                   </Tip>
+                  <span className="settings-option-hint">
+                    Needs a ready CRG index (see Indexing).
+                  </span>
                 </span>
               </label>
             </fieldset>
 
+            <fieldset className="field-group">
+              <legend>GitHub</legend>
+              <p className="settings-box-lede">
+                Pull PRs and issues into Notes via the <code>gh</code> CLI (must be installed and
+                authenticated). Does not replace git branch workflows — branch names appear as
+                badges only.
+              </p>
+              <p className="field-hint" style={{ marginTop: 0 }}>
+                Each import becomes a note keyed <code>gh:pr:N</code> / <code>gh:issue:N</code> with
+                comment threads and file patches. Open Inspector → <strong>GitHub</strong> to read
+                them.
+              </p>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    setSideActionMsg("Syncing GitHub…");
+                    try {
+                      const res = await syncGithub({
+                        types: ["pr", "issue"],
+                        state: "all",
+                        limit: 40,
+                      });
+                      if (res.notes) onNotesChange?.(res.notes);
+                      else onNotesChange?.(await fetchNotes());
+                      setSideActionMsg(
+                        res.ok
+                          ? `Imported ${res.imported} notes`
+                          : res.error || (res.errors || []).join("; ") || "Sync finished"
+                      );
+                    } catch (err) {
+                      setSideActionMsg(err.message || String(err));
+                    }
+                  }}
+                >
+                  Sync PRs &amp; issues
+                </button>
+              </div>
+            </fieldset>
+            </div>
+            ) : null}
+
             {/* ── Indexing ────────────────────────────────────────── */}
+            {tab === "indexing" ? (
+            <div
+              id="settings-panel-indexing"
+              role="tabpanel"
+              aria-labelledby="settings-tab-indexing"
+              className="settings-tab-panel"
+            >
             <fieldset className="field-group">
               <legend>Indexing</legend>
+              <p className="settings-box-lede">
+                Structural + semantic search for Impact, Relations, Trace, Overview, Palette
+                Semantic, and AI Retrieve. Sidecars are optional; CRG runs locally via{" "}
+                <code>.venv</code>.
+              </p>
 
-              <div className="settings-subhead">
-                <Tip text="Indexes calls, imports, and symbols for Impact / Relations / Trace / Overview. CodeGraph is a future alternate (not dual-run). Details in docs/USAGE.md.">
-                  Structural
-                </Tip>
-              </div>
+              <SectionHead
+                tip="CRG indexes calls, imports, and symbols for Impact, Relations, Trace, and Overview. CodeGraph is a planned alternate — do not run both. See docs/USAGE.md."
+                desc="Pick the structural backend, then Build (full) or Update (incremental)."
+              >
+                Structural
+              </SectionHead>
               <div className="btn-row">
                 <button
                   type="button"
@@ -301,13 +554,25 @@ export default function SettingsModal({
                     {crgJobName === "embed" && crgBusy ? "Embedding…" : "Embed"}
                   </button>
                 </div>
+                <ul className="settings-action-list">
+                  <li>
+                    <strong>Build</strong> — full structural index (slow on huge repos)
+                  </li>
+                  <li>
+                    <strong>Update</strong> — incremental re-index after changes
+                  </li>
+                  <li>
+                    <strong>Embed</strong> — local vectors for Palette → Semantic (else FTS only)
+                  </li>
+                </ul>
               </div>
 
-              <div className="settings-subhead">
-                <Tip text="Used by Command Palette → Semantic and AI Retrieve. CRG needs no sidecar; Embed enables vectors (else FTS). claude-context needs node scripts/claude_context_sidecar.mjs on :8777 plus embedding + vector DB credentials.">
-                  Semantic search
-                </Tip>
-              </div>
+              <SectionHead
+                tip="Powers Palette → Semantic and AI → Retrieve. CRG: Embed for vectors, else full-text. claude-context: run node scripts/claude_context_sidecar.mjs on :8777 with embedding + Milvus/Zilliz credentials."
+                desc="Choose where semantic hits come from."
+              >
+                Semantic search
+              </SectionHead>
               <div className="btn-row">
                 <button
                   type="button"
@@ -347,7 +612,12 @@ export default function SettingsModal({
                       checked={Boolean(backends?.claude_context?.enabled)}
                       onChange={(e) => patchBackend("claude_context", { enabled: e.target.checked })}
                     />
-                    <span>Enable claude-context</span>
+                    <span>
+                      Enable claude-context
+                      <span className="settings-option-hint">
+                        Writes to backends.json; app talks HTTP to the sidecar (not the chat LLM).
+                      </span>
+                    </span>
                   </label>
                   <label className="field">
                     <span>Sidecar URL</span>
@@ -404,18 +674,24 @@ export default function SettingsModal({
                 </div>
               ) : null}
 
-              <div className="settings-subhead">
-                <Tip text="Optional refinement layer — does not discover symbols. Tightens line ranges after CRG or claude-context search. Sidecar: node scripts/serena_sidecar.mjs (:8778). For real LSP edits, run Serena as MCP in Cursor.">
-                  Serena (LSP refine)
-                </Tip>
-              </div>
+              <SectionHead
+                tip="Optional post-search refine (does not discover symbols). Tightens line ranges for Semantic/Retrieve. Sidecar: node scripts/serena_sidecar.mjs (:8778). Full LSP edits: Serena MCP in Cursor."
+                desc="Refine hit ranges after CRG or claude-context search."
+              >
+                Serena (LSP refine)
+              </SectionHead>
               <label className="toggle-field">
                 <input
                   type="checkbox"
                   checked={Boolean(ui.serenaRefine)}
                   onChange={(e) => setUi((prev) => ({ ...prev, serenaRefine: e.target.checked }))}
                 />
-                <span>Refine Semantic / Retrieve hits via Serena</span>
+                <span>
+                  Refine Semantic / Retrieve hits via Serena
+                  <span className="settings-option-hint">
+                    UI preference — also enable the sidecar below and Save indexing config.
+                  </span>
+                </span>
               </label>
               <div className="settings-block">
                 <StatusLine
@@ -452,15 +728,31 @@ export default function SettingsModal({
                 </button>
               </div>
             </fieldset>
+            </div>
+            ) : null}
 
             {/* ── AI ──────────────────────────────────────────────── */}
+            {tab === "ai" ? (
+            <div
+              id="settings-panel-ai"
+              role="tabpanel"
+              aria-labelledby="settings-tab-ai"
+              className="settings-tab-panel"
+            >
             <fieldset className="field-group">
               <legend>AI</legend>
-              <div className="settings-subhead">
-                <Tip text="Separate from CRG / claude-context / Serena. Keys stay in this browser; requests proxy through the local Python server.">
-                  Chat provider
-                </Tip>
-              </div>
+              <p className="settings-box-lede">
+                Chat completions for the Inspector / Assistant AI tabs, plus bulk “Document files”
+                note generation. Provider keys stay in this browser; requests proxy through the local
+                Python server (<code>/api/llm/chat</code>). Separate from Indexing sidecars.
+              </p>
+
+              <SectionHead
+                tip="OpenAI-compatible = any /v1/chat/completions host. Ollama = local at :11434. Switching provider resets Base URL and model presets; your API key is kept."
+                desc="Used for AI chat Send and as the default Document generator unless overridden."
+              >
+                Chat provider
+              </SectionHead>
               <div className="btn-row">
                 <button
                   type="button"
@@ -479,7 +771,11 @@ export default function SettingsModal({
               </div>
 
               <label className="field">
-                <span>Base URL</span>
+                <span>
+                  <Tip text={"Chat API root URL.\nOpenAI: https://api.openai.com/v1\nOllama: http://127.0.0.1:11434 (server adds /api/chat or /v1 as needed)."}>
+                    Base URL
+                  </Tip>
+                </span>
                 <input
                   value={form.baseUrl}
                   onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
@@ -498,7 +794,11 @@ export default function SettingsModal({
 
               {form.provider !== "ollama" && (
                 <label className="field">
-                  <span>API key</span>
+                  <span>
+                    <Tip text={"Kept only in this browser (localStorage).\nThe local Python server sends it to your Base URL when you chat.\nIt is never uploaded to a codebase-graph cloud."}>
+                      API key
+                    </Tip>
+                  </span>
                   <input
                     type="password"
                     value={form.apiKey}
@@ -509,11 +809,12 @@ export default function SettingsModal({
                 </label>
               )}
 
-              <div className="settings-subhead">
-                <Tip text="Bulk-writes path notes via the chat provider (e.g. local Ollama). Optional quality gate can skip writes that FAIL a rubric check. Rubrics load from GRANITE_GUIDELINES_DIR or the guidelines dir below — not shipped in this repo.">
-                  Document files
-                </Tip>
-              </div>
+              <SectionHead
+                tip="Walks the scanned tree and writes path notes (source: llm-document). Uses the chat provider unless Generator model is set. Progress shows in the notification bell. Quality gate can skip FAIL drafts."
+                desc="Bulk LLM documentation into Notes — not the same as CRG Build."
+              >
+                Document files
+              </SectionHead>
               <ModelPicker
                 provider={form.provider}
                 value={backends?.document?.generator_model || ""}
@@ -531,20 +832,24 @@ export default function SettingsModal({
                   Use chat model
                 </button>
               </div>
-              <label className="field">
-                <span>
-                  <Tip text="Any judge model that returns PASS/FAIL (Guardian, custom rubric LLM, etc.). Not hard-coded to Granite.">
-                    Quality gate
-                  </Tip>
-                </span>
-              </label>
+              <SectionHead
+                tip={"Optional second LLM pass that scores the draft (PASS/FAIL).\nFAIL means the note is not written.\nAny judge model works — not locked to Granite."}
+                desc="Skip low-quality document writes."
+              >
+                Quality gate
+              </SectionHead>
               <label className="toggle-field">
                 <input
                   type="checkbox"
                   checked={Boolean(backends?.document?.guardian_enabled)}
                   onChange={(e) => patchBackend("document", { guardian_enabled: e.target.checked })}
                 />
-                <span>Enable quality gate (skip write on FAIL)</span>
+                <span>
+                  Enable quality gate (skip write on FAIL)
+                  <span className="settings-option-hint">
+                    Requires a gate model and guidelines dir (or GRANITE_GUIDELINES_DIR).
+                  </span>
+                </span>
               </label>
               <ModelPicker
                 provider={form.provider === "ollama" ? "ollama" : "openai"}
@@ -555,7 +860,7 @@ export default function SettingsModal({
               />
               <label className="field">
                 <span>
-                  <Tip text="External folder of rubric / guideline files. Example: …/granite-doc-stack/guidelines">
+                  <Tip text={"Folder of rubric/guideline files for the quality gate.\nNot shipped in this repo.\nExample: C:\\Users\\…\\granite-doc-stack\\guidelines\nOr set env GRANITE_GUIDELINES_DIR."}>
                     Guidelines dir
                   </Tip>
                 </span>
@@ -566,7 +871,12 @@ export default function SettingsModal({
                 />
               </label>
               <div className="btn-row">
-                <select value={docMode} onChange={(e) => setDocMode(e.target.value)} aria-label="Scope">
+                <select
+                  className="cg-select"
+                  value={docMode}
+                  onChange={(e) => setDocMode(e.target.value)}
+                  aria-label="Scope"
+                >
                   <option value="missing">Missing notes only</option>
                   <option value="all">All files</option>
                 </select>
@@ -592,54 +902,37 @@ export default function SettingsModal({
               </div>
               {docMsg ? <p className="settings-action-msg">{docMsg}</p> : null}
             </fieldset>
-
-            {/* ── GitHub ──────────────────────────────────────────── */}
-            <fieldset className="field-group">
-              <legend>GitHub</legend>
-              <p className="field-hint" style={{ marginTop: 0 }}>
-                Imports into notes as <code>gh:pr:N</code> / <code>gh:issue:N</code>. Requires{" "}
-                <code>gh</code> CLI. View in Inspector → GitHub.
-              </p>
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={async () => {
-                    setSideActionMsg("Syncing GitHub…");
-                    try {
-                      const res = await syncGithub({
-                        types: ["pr", "issue"],
-                        state: "all",
-                        limit: 40,
-                      });
-                      if (res.notes) onNotesChange?.(res.notes);
-                      else onNotesChange?.(await fetchNotes());
-                      setSideActionMsg(
-                        res.ok
-                          ? `Imported ${res.imported} notes`
-                          : res.error || (res.errors || []).join("; ") || "Sync finished"
-                      );
-                    } catch (err) {
-                      setSideActionMsg(err.message || String(err));
-                    }
-                  }}
-                >
-                  Sync PRs &amp; issues
-                </button>
-              </div>
-            </fieldset>
+            </div>
+            ) : null}
 
             {/* ── Knowledge ───────────────────────────────────────── */}
+            {tab === "knowledge" ? (
+            <div
+              id="settings-panel-knowledge"
+              role="tabpanel"
+              aria-labelledby="settings-tab-knowledge"
+              className="settings-tab-panel"
+            >
             <fieldset className="field-group">
               <legend>Knowledge</legend>
+              <p className="settings-box-lede">
+                Import external conversations into AI threads and capture FS+CRG snapshots for
+                compare-only diffs. Independent of the scanned repo’s git branch — chats live in
+                this tool’s <code>chats.json</code>.
+              </p>
 
-              <div className="settings-subhead">
-                <Tip text="Imports into repo-root threads (path: empty) with optional trace. Open AI tab with no file selected to browse. LangSmith key here is for pull-import, not Cursor→smith push.">
-                  Chat import
-                </Tip>
-              </div>
+              <SectionHead
+                tip="Cursor: import ~/.cursor/projects/*/agent-transcripts into shared root AI threads. LangSmith: pull project runs for browse/Trace. Re-import refreshes Cursor by id; LangSmith skips duplicates. Validate checks key + project."
+                desc="Bring Cursor / LangSmith history into the AI tab."
+              >
+                Chat import
+              </SectionHead>
               <label className="field">
-                <span>LangSmith API key</span>
+                <span>
+                  <Tip text="LangSmith API key (lsv2_…). Used for Import, Validate, and optional chat tracing. Stored in backends.json (gitignored).">
+                    LangSmith API key
+                  </Tip>
+                </span>
                 <input
                   type="password"
                   value={backends?.langsmith?.api_key || ""}
@@ -649,16 +942,57 @@ export default function SettingsModal({
                 />
               </label>
               <label className="field">
-                <span>LangSmith project</span>
+                <span>
+                  <Tip text="Exact LangSmith project/session name (must match your workspace list). Used for import, validate, and tracing.">
+                    LangSmith project
+                  </Tip>
+                </span>
                 <input
                   value={backends?.langsmith?.project || ""}
                   onChange={(e) => patchBackend("langsmith", { project: e.target.value })}
                   placeholder="project name"
                 />
               </label>
+              <label className="toggle-field">
+                <input
+                  type="checkbox"
+                  checked={Boolean(backends?.langsmith?.tracing)}
+                  onChange={(e) => patchBackend("langsmith", { tracing: e.target.checked })}
+                />
+                <span>
+                  <Tip text="Each AI Send creates a LangSmith run around /api/llm/chat and stores the run id on the thread (Trace + History). If credentials fail, the chat reply still saves.">
+                    Trace in-app chat to LangSmith
+                  </Tip>
+                  <span className="settings-option-hint">
+                    Push tracing for in-app sends — not Cursor→LangSmith export.
+                  </span>
+                </span>
+              </label>
               <div className="btn-row">
                 <button type="button" className="btn btn-secondary" onClick={persistBackends}>
                   Save config
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={async () => {
+                    await persistBackends();
+                    setSideActionMsg("Validating LangSmith…");
+                    try {
+                      const res = await validateLangsmith({});
+                      setSideActionMsg(
+                        res.ok
+                          ? `LangSmith OK · project ${res.project}${
+                              res.sample_name ? ` · sample “${res.sample_name}”` : ""
+                            }`
+                          : res.error || "Validate failed"
+                      );
+                    } catch (err) {
+                      setSideActionMsg(err.message || String(err));
+                    }
+                  }}
+                >
+                  Validate
                 </button>
                 <button
                   type="button"
@@ -668,9 +1002,12 @@ export default function SettingsModal({
                     setSideActionMsg("Importing Cursor transcripts…");
                     try {
                       const res = await importChats({ source: "cursor", path: "", limit: 20 });
+                      if (res.chats) onChatsChange?.(res.chats);
                       setSideActionMsg(
                         res.ok
-                          ? `Imported ${res.imported} Cursor threads`
+                          ? `Imported ${res.imported} Cursor threads` +
+                              (res.updated ? ` · refreshed ${res.updated}` : "") +
+                              (res.skipped ? ` · skipped ${res.skipped}` : "")
                           : res.error || "Import failed"
                       );
                     } catch (err) {
@@ -688,9 +1025,11 @@ export default function SettingsModal({
                     setSideActionMsg("Importing LangSmith…");
                     try {
                       const res = await importChats({ source: "langsmith", path: "", limit: 20 });
+                      if (res.chats) onChatsChange?.(res.chats);
                       setSideActionMsg(
                         res.ok
-                          ? `Imported ${res.imported} LangSmith threads`
+                          ? `Imported ${res.imported} LangSmith threads` +
+                              (res.skipped ? ` · skipped ${res.skipped} dupes` : "")
                           : res.error || "Import failed"
                       );
                     } catch (err) {
@@ -702,17 +1041,18 @@ export default function SettingsModal({
                 </button>
               </div>
 
-              <div className="settings-subhead">
-                <Tip text="Compare-only for now — copies data.json and optional .code-review-graph. Does not restore live indexes.">
-                  Snapshots (FS + CRG)
-                </Tip>
-              </div>
+              <SectionHead
+                tip="Compare-only snapshots of data.json (+ optional .code-review-graph). Compare shows path add/remove/change and CRG count delta. Does not restore live indexes."
+                desc="Point-in-time FS + CRG snapshots for diffing."
+              >
+                Snapshots (FS + CRG)
+              </SectionHead>
               <div className="btn-row">
                 <input
+                  className="cg-input"
                   value={snapName}
                   onChange={(e) => setSnapName(e.target.value)}
                   placeholder="Snapshot name"
-                  style={{ flex: 1, minWidth: 120 }}
                 />
                 <button
                   type="button"
@@ -732,7 +1072,12 @@ export default function SettingsModal({
                 </button>
               </div>
               <div className="btn-row" style={{ marginTop: 8 }}>
-                <select value={snapA} onChange={(e) => setSnapA(e.target.value)} aria-label="Snapshot A">
+                <select
+                  className="cg-select"
+                  value={snapA}
+                  onChange={(e) => setSnapA(e.target.value)}
+                  aria-label="Snapshot A"
+                >
                   <option value="">A…</option>
                   {snapshots.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -740,7 +1085,12 @@ export default function SettingsModal({
                     </option>
                   ))}
                 </select>
-                <select value={snapB} onChange={(e) => setSnapB(e.target.value)} aria-label="Snapshot B">
+                <select
+                  className="cg-select"
+                  value={snapB}
+                  onChange={(e) => setSnapB(e.target.value)}
+                  aria-label="Snapshot B"
+                >
                   <option value="">B…</option>
                   {snapshots.map((s) => (
                     <option key={`b-${s.id}`} value={s.id}>
@@ -782,7 +1132,8 @@ export default function SettingsModal({
                 </ul>
               ) : null}
             </fieldset>
-
+            </div>
+            ) : null}
             {sideActionMsg ? (
               <p className="settings-action-msg" role="status">
                 {sideActionMsg}

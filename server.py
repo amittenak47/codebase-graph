@@ -20,7 +20,8 @@ Serves:
   GET      /api/chats/history?path=&thread=&limit=
   POST     /api/chats/restore          # { id: revisionId }
   POST     /api/chats/import           # cursor | langsmith → threads + trace
-  POST     /api/llm/chat
+  POST     /api/langsmith/validate     # check api key + project
+  POST     /api/llm/chat               # optional LangSmith wrap when backends.langsmith.tracing
   GET      /api/meta
   GET      /api/crg/status
   POST     /api/crg/build
@@ -69,6 +70,7 @@ import claude_context_bridge
 import crg_bridge
 import document_notes
 import github_notes
+import langsmith_bridge
 import notes_store
 import serena_bridge
 import snapshots_store
@@ -189,51 +191,60 @@ def proxy_llm_chat(payload: dict) -> dict:
     if not base:
         raise ValueError("baseUrl required")
 
-    if provider == "ollama":
-        url = f"{base}/api/chat"
-        body = json.dumps(
-            {
-                "model": model,
-                "messages": messages,
-                "stream": False,
-            }
-        ).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-    else:
-        # OpenAI-compatible chat completions
-        url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
-        if base.endswith("/chat/completions"):
-            url = base
-        body = json.dumps(
-            {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.3,
-            }
-        ).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+    def _call() -> dict:
+        if provider == "ollama":
+            url = f"{base}/api/chat"
+            body = json.dumps(
+                {
+                    "model": model,
+                    "messages": messages,
+                    "stream": False,
+                }
+            ).encode("utf-8")
+            headers = {"Content-Type": "application/json"}
+        else:
+            # OpenAI-compatible chat completions
+            url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+            if base.endswith("/chat/completions"):
+                url = base
+            body = json.dumps(
+                {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.3,
+                }
+            ).encode("utf-8")
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
 
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT_SEC) as resp:
-            raw = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:800]
-        raise RuntimeError(f"LLM HTTP {exc.code}: {detail or exc.reason}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"LLM unreachable: {exc.reason}") from exc
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=LLM_TIMEOUT_SEC) as resp:
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:800]
+            raise RuntimeError(f"LLM HTTP {exc.code}: {detail or exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"LLM unreachable: {exc.reason}") from exc
 
-    data = json.loads(raw)
-    if provider == "ollama":
-        msg = (data.get("message") or {}).get("content") or ""
-        return {"content": msg, "raw": data}
-    choices = data.get("choices") or []
-    if not choices:
-        raise RuntimeError("LLM returned no choices")
-    content = ((choices[0].get("message") or {}).get("content")) or ""
-    return {"content": content, "raw": data}
+        data = json.loads(raw)
+        if provider == "ollama":
+            msg = (data.get("message") or {}).get("content") or ""
+            return {"content": msg, "raw": data}
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError("LLM returned no choices")
+        content = ((choices[0].get("message") or {}).get("content")) or ""
+        return {"content": content, "raw": data}
+
+    ls_cfg = backends_config.load_backends().get("langsmith") or {}
+    return langsmith_bridge.wrap_llm_call(
+        cfg=ls_cfg if isinstance(ls_cfg, dict) else {},
+        model=model,
+        messages=messages,
+        call=_call,
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -693,6 +704,19 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 else:
                     return json_response(self, 400, {"error": "source must be cursor or langsmith"})
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 502, result)
+
+        if parsed.path == "/api/langsmith/validate":
+            ls = backends_config.load_backends().get("langsmith") or {}
+            api_key = payload.get("apiKey") or payload.get("api_key") or ls.get("api_key")
+            project = payload.get("project") or ls.get("project")
+            try:
+                result = langsmith_bridge.validate_langsmith(
+                    api_key=api_key if isinstance(api_key, str) else None,
+                    project=project if isinstance(project, str) else None,
+                )
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 502, result)

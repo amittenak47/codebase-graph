@@ -25,6 +25,7 @@ export default function ModelPicker({
         {!compact ? <span>{label}</span> : null}
         <select
           id={id}
+          className="cg-select"
           value={selectValue}
           onChange={(e) => {
             const next = e.target.value;

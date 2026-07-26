@@ -196,7 +196,7 @@ def phase2() -> None:
 
 
 def phase4() -> None:
-    banner("Phase 4 — Cursor / LangSmith → chats + traces")
+    banner("Phase 4 — Cursor / LangSmith → chats + traces + dedupe")
     # Tiny synthetic Cursor JSONL
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "demo-transcript.jsonl"
@@ -212,19 +212,40 @@ def phase4() -> None:
         ]
         p.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
         res = chat_import.import_cursor(transcripts_dir=td, limit=5, path="")
-        print(f"Cursor import: ok={res.get('ok')} imported={res.get('imported')} path={res.get('path')!r}")
+        print(f"Cursor import: ok={res.get('ok')} imported={res.get('imported')} skipped={res.get('skipped')} path={res.get('path')!r}")
         chats = notes_store.load_chats_file(ROOT / "chats.json")
         threads = (chats.get("byPath") or {}).get("") or []
         if threads:
             t = threads[0]
-            print(f"  root thread: title={t.get('title')!r} source={t.get('source')} msgs={len(t.get('messages') or [])}")
+            print(f"  root thread: title={t.get('title')!r} source={t.get('source')} externalId={t.get('externalId')!r}")
+            print(f"  msgs={len(t.get('messages') or [])}")
             trace = t.get("trace") or {}
             print(f"  trace tool_calls={len(trace.get('tool_calls') or [])} runs={len(trace.get('runs') or [])}")
             print(f"  first tool: {(trace.get('tool_calls') or [{}])[0].get('name')}")
+        again = chat_import.import_cursor(transcripts_dir=td, limit=5, path="")
+        print(
+            f"Cursor re-import: imported={again.get('imported')} skipped={again.get('skipped')} "
+            f"(expect imported=0 skipped>=1)"
+        )
 
     # LangSmith without key → expected soft failure
     ls = chat_import.import_langsmith(limit=1, path="")
     print(f"LangSmith without key: ok={ls.get('ok')} error={ls.get('error')}")
+
+    # Tracing off → wrap returns call result with no trace
+    import langsmith_bridge
+
+    wrapped = langsmith_bridge.wrap_llm_call(
+        cfg={"tracing": False},
+        model="test",
+        messages=[{"role": "user", "content": "hi"}],
+        call=lambda: {"content": "ok", "raw": {}},
+    )
+    print(f"LangSmith wrap (tracing off): content={wrapped.get('content')!r} has_trace={bool(wrapped.get('trace'))}")
+
+    # Validate without key
+    val = langsmith_bridge.validate_langsmith(api_key="", project="")
+    print(f"LangSmith validate empty: ok={val.get('ok')} error={val.get('error')}")
 
 
 def phase3() -> None:

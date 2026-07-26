@@ -79,7 +79,7 @@ Paths are sandboxed to `root_path` in `data.json`.
 
 ## Later (deferred)
 
-See [`docs/STATUS.md`](docs/STATUS.md) for what’s done on `feature/notes-agents` and what’s next (shared Cursor threads, LangSmith on in-app chat, locked docs notes, git branch workflows). Also: CodeGraph as CRG alternate, RPG/ZeroRepo Plan mode — [`docs/USAGE.md`](docs/USAGE.md).
+See [`docs/STATUS.md`](docs/STATUS.md) for what’s done on `feature/notes-agents` and what’s next (locked docs notes, git branch workflows). Also: CodeGraph as CRG alternate, RPG/ZeroRepo Plan mode — [`docs/USAGE.md`](docs/USAGE.md).
 
 ## Layout modes for the tool itself
 

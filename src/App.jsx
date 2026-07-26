@@ -1254,6 +1254,7 @@ export default function App() {
         crgJob={crgJob}
         documentJob={documentJob}
         onNotesChange={setNotes}
+        onChatsChange={setChats}
         onSaved={({ ui }) => {
           if (ui) setUiSettings(ui);
         }}

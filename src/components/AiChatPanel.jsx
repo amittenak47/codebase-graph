@@ -8,26 +8,24 @@ import {
   restoreChatRevision,
 } from "../api";
 import {
+  filterThreads,
+  formatTs,
+  THREAD_FILTERS,
+  threadDisplayTitle,
+  threadSourceKey,
+  threadTimestamp,
+} from "../chatFormat";
+import {
   deleteThread,
+  homePathForThread,
   newThread,
-  threadsForPath,
   upsertThread,
+  visibleThreads,
 } from "../chats";
 import { loadLlmSettings, saveLlmSettings } from "../llmSettings";
 import { loadUiSettings } from "../uiSettings";
+import ChatMessageList from "./ChatMessageList";
 import ModelPicker from "./ModelPicker";
-
-function formatTs(ts) {
-  if (!ts) return "";
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts;
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 function TraceBlock({ trace }) {
   const [open, setOpen] = useState(false);
@@ -74,8 +72,21 @@ export default function AiChatPanel({
 }) {
   const pathKey = path ?? "";
   const isRepoRoot = pathKey === "";
-  const threads = useMemo(() => threadsForPath(chats, pathKey), [chats, pathKey]);
-  const [activeId, setActiveId] = useState(threads[0]?.id || null);
+  const threads = useMemo(() => visibleThreads(chats, pathKey), [chats, pathKey]);
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const filteredThreads = useMemo(
+    () => filterThreads(threads, sourceFilter),
+    [threads, sourceFilter]
+  );
+  const filterCounts = useMemo(() => {
+    const counts = { all: threads.length, local: 0, cursor: 0, langsmith: 0 };
+    for (const t of threads) {
+      const k = threadSourceKey(t);
+      if (counts[k] != null) counts[k] += 1;
+    }
+    return counts;
+  }, [threads]);
+  const [activeId, setActiveId] = useState(filteredThreads[0]?.id || threads[0]?.id || null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -104,10 +115,10 @@ export default function AiChatPanel({
   }
 
   useEffect(() => {
-    if (!threads.some((t) => t.id === activeId)) {
-      setActiveId(threads[0]?.id || null);
+    if (!filteredThreads.some((t) => t.id === activeId)) {
+      setActiveId(filteredThreads[0]?.id || null);
     }
-  }, [threads, activeId]);
+  }, [filteredThreads, activeId]);
 
   const loadHistory = useCallback(async () => {
     if (!activeId) {
@@ -116,14 +127,16 @@ export default function AiChatPanel({
     }
     setHistoryLoading(true);
     try {
-      const rows = await fetchChatHistory(pathKey, activeId, 30);
+      const thread = threads.find((t) => t.id === activeId);
+      const home = homePathForThread(thread, pathKey);
+      const rows = await fetchChatHistory(home, activeId, 30);
       setHistory(rows);
     } catch {
       setHistory([]);
     } finally {
       setHistoryLoading(false);
     }
-  }, [pathKey, activeId]);
+  }, [pathKey, activeId, threads]);
 
   useEffect(() => {
     if (historyOpen) loadHistory();
@@ -161,6 +174,7 @@ export default function AiChatPanel({
   }, [pendingPin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const active = threads.find((t) => t.id === activeId) || null;
+  const activeHome = homePathForThread(active, pathKey);
 
   async function persist(nextChats) {
     await onChatsChange(nextChats);
@@ -176,7 +190,7 @@ export default function AiChatPanel({
 
   async function handleDelete() {
     if (!active) return;
-    await persist(deleteThread(chats, pathKey, active.id));
+    await persist(deleteThread(chats, activeHome, active.id));
   }
 
   async function handleRestore(revId) {
@@ -251,19 +265,35 @@ export default function AiChatPanel({
     if (!text || busy) return;
 
     let thread = active;
+    let home = activeHome;
+    const importedReadonly = thread && (thread.source === "cursor" || thread.source === "langsmith");
+
     if (!thread) {
       thread = newThread(text.slice(0, 42));
+      home = pathKey;
       setActiveId(thread.id);
+    } else if (importedReadonly) {
+      // Cursor/LangSmith imports are archives — fork a local continuation.
+      const fork = newThread(
+        `Continue · ${(threadDisplayTitle(thread) || "thread").slice(0, 36)}`
+      );
+      fork.messages = [...(thread.messages || [])];
+      fork.parentExternalId = thread.externalId || thread.id;
+      fork.parentSource = thread.source;
+      thread = fork;
+      home = pathKey;
+      setActiveId(fork.id);
     }
 
     const userMsg = { role: "user", content: text, at: new Date().toISOString() };
     const withUser = {
       ...thread,
+      source: "app",
       title: thread.messages.length ? thread.title : text.slice(0, 42),
       messages: [...thread.messages, userMsg],
       updatedAt: new Date().toISOString(),
     };
-    let nextChats = upsertThread(chats, pathKey, withUser);
+    let nextChats = upsertThread(chats, home, withUser);
     await persist(nextChats);
     setDraft("");
     setBusy(true);
@@ -316,9 +346,13 @@ export default function AiChatPanel({
         ...withUser,
         messages: [...withUser.messages, assistantMsg],
         updatedAt: new Date().toISOString(),
+        ...(result.trace ? { trace: result.trace } : {}),
       };
-      nextChats = upsertThread(nextChats, pathKey, withAssistant);
+      nextChats = upsertThread(nextChats, home, withAssistant);
       await persist(nextChats);
+      if (result.trace_error) {
+        setError(`Saved reply; LangSmith trace: ${result.trace_error}`);
+      }
     } catch (err) {
       setError(err.message || String(err));
     } finally {
@@ -337,14 +371,16 @@ export default function AiChatPanel({
             type="button"
             className="btn btn-ghost btn-sm"
             disabled={busy}
-            title="Import Cursor agent transcripts into this path (repo root if empty)"
+            title="Import Cursor agent transcripts into repo-root threads (shown in every AI tab)"
             onClick={async () => {
               setBusy(true);
               setError("");
               try {
-                const res = await importChats({ source: "cursor", path: pathKey, limit: 15 });
+                // Always import to root so Cursor threads are shared across AI tabs.
+                const res = await importChats({ source: "cursor", path: "", limit: 15 });
                 if (res.chats) onChatsChange?.(res.chats);
                 if (!res.ok) setError(res.error || "Import failed");
+                else setError("");
               } catch (err) {
                 setError(err.message || String(err));
               } finally {
@@ -356,29 +392,60 @@ export default function AiChatPanel({
           </button>
         </div>
         {isRepoRoot ? (
-          <p className="muted ai-root-hint">Repo-root threads (imports land here by default).</p>
-        ) : null}
-        <ul className="ai-thread-list">
-          {threads.length === 0 && (
-            <li className="muted">{isRepoRoot ? "No root threads yet." : "No threads for this file yet."}</li>
-          )}
-          {threads.map((t) => (
-            <li key={t.id}>
-              <button
-                type="button"
-                className={`ai-thread-item${t.id === activeId ? " is-active" : ""}`}
-                onClick={() => setActiveId(t.id)}
-              >
-                <span className="ai-thread-title">{t.title || "Thread"}</span>
-                <span className="ai-thread-meta">
-                  {t.source && t.source !== "app" ? (
-                    <span className={`ai-source-badge is-${t.source}`}>{t.source}</span>
-                  ) : null}
-                  {t.messages?.length || 0} msgs
-                </span>
-              </button>
-            </li>
+          <p className="muted ai-root-hint">Repo-root threads. Cursor imports appear in every AI tab.</p>
+        ) : (
+          <p className="muted ai-root-hint">File threads + shared Cursor imports from repo root.</p>
+        )}
+        <div className="ai-filter-row" role="toolbar" aria-label="Filter threads by source">
+          {THREAD_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`ai-filter-chip${sourceFilter === f.id ? " is-active" : ""}`}
+              onClick={() => setSourceFilter(f.id)}
+              title={`${f.label} threads`}
+            >
+              {f.label}
+              <span className="ai-filter-count">{filterCounts[f.id] ?? 0}</span>
+            </button>
           ))}
+        </div>
+        <ul className="ai-thread-list">
+          {filteredThreads.length === 0 && (
+            <li className="muted">
+              {threads.length === 0
+                ? isRepoRoot
+                  ? "No root threads yet."
+                  : "No threads for this file yet."
+                : "No threads match this filter."}
+            </li>
+          )}
+          {filteredThreads.map((t) => {
+            const ts = threadTimestamp(t);
+            return (
+              <li key={`${t.homePath ?? pathKey}:${t.id}`}>
+                <button
+                  type="button"
+                  className={`ai-thread-item${t.id === activeId ? " is-active" : ""}`}
+                  onClick={() => setActiveId(t.id)}
+                >
+                  <span className="ai-thread-title">{threadDisplayTitle(t)}</span>
+                  <span className="ai-thread-meta">
+                    <span className={`ai-source-badge is-${threadSourceKey(t)}`}>
+                      {threadSourceKey(t)}
+                    </span>
+                    {t.homePath === "" && pathKey !== "" ? (
+                      <span className="ai-source-badge is-shared" title="Stored under repo root">
+                        shared
+                      </span>
+                    ) : null}
+                    {ts ? <span className="ai-thread-ts">{formatTs(ts)}</span> : null}
+                    <span>{t.messages?.length || 0} msgs</span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
         <div className="ai-model-picker">
           <span className="ai-model-provider muted">{settings.provider}</span>
@@ -437,28 +504,50 @@ export default function AiChatPanel({
 
       <div className="ai-main">
           <>
-            <div className="ai-messages">
-              {!active && <p className="muted">Start a thread or pin a selection from Code.</p>}
-              {active?.messages?.map((m, i) => (
-                <div key={`${m.at || i}-${i}`} className={`ai-msg is-${m.role}${m.pinned ? " is-pinned" : ""}`}>
-                  <div className="ai-msg-role">{m.role === "assistant" ? "Assistant" : m.pinned ? "Pinned" : "You"}</div>
-                  <pre className="ai-msg-body">{m.content}</pre>
-                  {m.role === "assistant" && i === (active.messages?.length || 0) - 1 && active.trace ? (
-                    <TraceBlock trace={active.trace} />
+            {active ? (
+              <div className="ai-main-head">
+                <div className="ai-main-title">{threadDisplayTitle(active)}</div>
+                <div className="ai-main-sub muted">
+                  <span className={`ai-source-badge is-${threadSourceKey(active)}`}>
+                    {threadSourceKey(active)}
+                  </span>
+                  {threadTimestamp(active) ? (
+                    <span>{formatTs(threadTimestamp(active))}</span>
                   ) : null}
+                  <span>{active.messages?.length || 0} messages</span>
                 </div>
-              ))}
-              {active?.trace && !(active.messages || []).some((x) => x.role === "assistant") ? (
-                <TraceBlock trace={active.trace} />
-              ) : null}
-            </div>
+              </div>
+            ) : null}
+            {active ? (
+              <ChatMessageList
+                messages={active.messages || []}
+                trace={active.trace}
+                TraceBlock={TraceBlock}
+              />
+            ) : (
+              <div className="ai-messages">
+                <p className="muted">Start a thread or pin a selection from Code.</p>
+              </div>
+            )}
             {error && <p className="error-msg">{error}</p>}
+            {active && (active.source === "cursor" || active.source === "langsmith") ? (
+              <p className="ai-import-banner muted">
+                Imported {active.source === "cursor" ? "Cursor" : "LangSmith"} archive — Send forks a{" "}
+                <strong>local</strong> thread with your configured LLM (does not resume the original agent).
+              </p>
+            ) : null}
             <form className="ai-composer" onSubmit={handleSend}>
               <textarea
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 rows={3}
-                placeholder={isRepoRoot ? "Ask about the repository…" : "Ask about this file…"}
+                placeholder={
+                  active?.source === "cursor" || active?.source === "langsmith"
+                    ? "Continue locally with your LLM…"
+                    : isRepoRoot
+                      ? "Ask about the repository…"
+                      : "Ask about this file…"
+                }
                 disabled={busy}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSend(e);
@@ -474,13 +563,21 @@ export default function AiChatPanel({
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={handleRetrieve}
-                  disabled={busy}
-                  title="Pull related CRG symbols into this thread (uses semantic search after Embed)"
+                  disabled={busy || active?.source === "cursor" || active?.source === "langsmith"}
+                  title={
+                    active?.source === "cursor" || active?.source === "langsmith"
+                      ? "Retrieve pins into a local thread — Send first to fork, or start New thread"
+                      : "Pull related CRG symbols into this thread (uses semantic search after Embed)"
+                  }
                 >
                   Retrieve
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={busy || !draft.trim()}>
-                  {busy ? "Thinking…" : "Send"}
+                  {busy
+                    ? "Thinking…"
+                    : active?.source === "cursor" || active?.source === "langsmith"
+                      ? "Continue locally"
+                      : "Send"}
                 </button>
               </div>
             </form>

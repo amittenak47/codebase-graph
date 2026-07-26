@@ -11,25 +11,28 @@ Branch: `feature/notes-agents`
 - **Snapshots** (FS + CRG) capture/compare
 - Settings modal viewport fix + smoke script
 
-### Settings IA (this pass)
+### Settings IA
 - Regrouped Settings: **Workspace** · **Indexing** · **AI** · **GitHub** · **Knowledge**
 - Long help → `?` hover tooltips
 - Model presets (Frontier / Efficient / Local / Granite) via `ModelPicker` optgroups
 - Document **quality gate** (generic Guardian-compatible wording, not Granite-hardcoded)
-- `docs/USAGE.md` paths updated to the new sections
 
 ### Code selection (Inspector)
-- Monaco no longer uses a controlled `value` prop (re-apply was freezing drag-select)
-- Selection pin bar updates via DOM only (no React re-render mid-drag)
+- Monaco uncontrolled buffer + DOM-only pin bar (no React re-render mid-drag)
 - Line range ignores Monaco’s empty next-line `col 1` end
-- Rebuild `dist` when testing on `:8765` (`npm run build`) — Vite `:5173` alone is not what the API serves
+- Rebuild `dist` when testing on `:8765` (`npm run build`)
 
-## Next (planned, not started)
+### Shared AI + LangSmith
+- Root **Cursor** threads merge into every AI tab (`visibleThreads` + `shared` badge)
+- Import **dedupe** / refresh via `externalId`; USAGE configure/validate guide
+- Optional **LangSmith tracing** on `/api/llm/chat`; Settings Validate
+- Cursor message formatting: readable text, eye metadata, tool mini-cards, source filters, timestamps
+- Chat storage is **git-branch invariant** (tool-dir `chats.json`, Cursor transcript files)
 
-1. **Shared AI Cursor threads** — merge root Cursor imports into every AI tab; import dedupe; USAGE configure/validate guide for Cursor + LangSmith
-2. **LangSmith on in-app chat** — optional wrap of `/api/llm/chat`; persist span/trace on threads; validate send+save
-3. **Locked documentation notes** — mark LLM/docs notes; selected-folder document job test + USAGE steps
-4. **Git branches** — confirm-gated stash/fetch/rebase; per-branch graph cache; file history; git badges + orphan/other-branch notes/chats
+## Next (planned)
+
+1. **Locked documentation notes** — mark LLM/docs notes; selected-folder document job test + USAGE steps
+2. **Git branches** — confirm-gated stash/fetch/rebase; per-branch graph cache; file history; git badges + orphan/other-branch notes/chats
 
 ## Dev reminder
 

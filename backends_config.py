@@ -45,6 +45,8 @@ DEFAULTS: dict[str, Any] = {
     "langsmith": {
         "api_key": "",
         "project": "",
+        # When true, /api/llm/chat creates a LangSmith run and returns trace for the thread.
+        "tracing": False,
     },
 }
 
