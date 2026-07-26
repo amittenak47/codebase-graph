@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   compareSnapshots,
   createSnapshot,
@@ -160,10 +161,10 @@ export default function SettingsModal({
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
-        className="modal-panel"
+        className="modal-panel modal-panel-settings"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
@@ -175,7 +176,8 @@ export default function SettingsModal({
             Close
           </button>
         </div>
-        <form className="modal-body" onSubmit={handleSave}>
+        <form className="modal-form" onSubmit={handleSave}>
+          <div className="modal-body">
           <fieldset className="field-group">
             <legend>Workspace</legend>
             <label className="toggle-field">
@@ -782,6 +784,7 @@ export default function SettingsModal({
               {sideActionMsg}
             </p>
           ) : null}
+          </div>
 
           <div className="modal-footer">
             <button type="button" className="btn btn-secondary" onClick={onClose}>
@@ -793,6 +796,7 @@ export default function SettingsModal({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

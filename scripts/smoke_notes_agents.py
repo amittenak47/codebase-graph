@@ -1,0 +1,286 @@
+"""Small educational smoke tests for notes-agents phases 1→2→4→3."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+os.chdir(ROOT)
+import sys
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+# Point Guardian rubrics at the external stack for this run
+GUIDE = Path(r"C:\Users\Amit\Models\granite-doc-stack\guidelines")
+if GUIDE.is_dir():
+    os.environ["GRANITE_GUIDELINES_DIR"] = str(GUIDE)
+
+import backends_config
+import chat_import
+import document_notes
+import github_notes
+import notes_store
+import snapshots_store
+
+
+def banner(title: str) -> None:
+    print("\n" + "=" * 60)
+    print(title.encode("ascii", "replace").decode("ascii"))
+    print("=" * 60)
+
+
+def phase1() -> None:
+    banner("Phase 1 — Bulk LLM document notes")
+    all_files = document_notes.list_file_paths_from_data(limit=5000)
+    components = [
+        p
+        for p in all_files
+        if p.replace("\\", "/").startswith("components/")
+        and not p.endswith("Cargo.toml")
+        and "/tests/" not in p.replace("\\", "/")
+    ]
+    print(f"Files under components/: {len(components)} (of {len(all_files)} scanned)")
+    print(f"Guidelines dir: {document_notes.guidelines_dir()}")
+    rubric = document_notes.load_rubric()
+    print(f"Rubric loaded: {bool(rubric)} ({len(rubric)} chars)")
+
+    calls: list[str] = []
+
+    def fake_llm(payload: dict) -> dict:
+        msgs = payload.get("messages") or []
+        model = payload.get("model") or "?"
+        # Guardian asks for PASS/FAIL
+        sys0 = (msgs[0].get("content") if msgs else "") or ""
+        if "Guardian" in sys0 or "PASS or FAIL" in sys0:
+            calls.append(f"guardian:{model}")
+            return {"content": "PASS\nLooks grounded and concise."}
+        # Generator
+        path = "unknown"
+        for m in msgs:
+            c = m.get("content") or ""
+            if c.startswith("File path:"):
+                path = c.split("\n", 1)[0].replace("File path:", "").strip()
+                break
+        calls.append(f"instruct:{model}")
+        name = Path(path).name
+        return {
+            "content": (
+                f"# {name}\n\n"
+                f"Purpose: demo note for `{path}`.\n\n"
+                f"- Key exports: (mocked)\n"
+                f"- Fits the module as a smoke-test artifact.\n"
+            )
+        }
+
+    # Enable guardian for this demo via env-backed config merge
+    cfg = backends_config.load_backends()
+    cfg.setdefault("document", {})
+    cfg["document"]["guardian_enabled"] = True
+    cfg["document"]["generator_model"] = "mock-granite-instruct"
+    cfg["document"]["guardian_model"] = "mock-granite-guardian"
+    cfg["document"]["guidelines_dir"] = str(GUIDE) if GUIDE.is_dir() else ""
+    backends_config.save_backends(cfg)
+
+    # Prefer a couple of small-looking components/*.rs files (not .cargo)
+    prefer = [
+        p
+        for p in components
+        if p.endswith((".rs", ".py", ".js", ".jsx", ".ts", ".tsx"))
+    ][:2]
+    targets = prefer or components[:2]
+    if not targets:
+        raise SystemExit("No components/ files found in data.json — regenerate against a repo that has components/")
+    print(f"Documenting (mocked LLM): {targets}")
+
+    # Drop earlier .cargo smoke note if present
+    notes_path = ROOT / "notes.json"
+    notes = notes_store.load_notes_file(notes_path)
+    if ".cargo/config.toml" in notes:
+        del notes[".cargo/config.toml"]
+        notes_store.save_notes_with_history(notes_path, notes, db_path=notes_store.NOTES_DB_PATH)
+        print("Removed leftover smoke note: .cargo/config.toml")
+
+    repo = Path(json.loads((ROOT / "data.json").read_text(encoding="utf-8")).get("root_path") or ROOT)
+    if not repo.is_dir():
+        repo = ROOT
+
+    document_notes._set_job(
+        running=True,
+        total=0,
+        done=0,
+        written=0,
+        skipped=0,
+        failed=0,
+        message="demo",
+        log=[],
+        ok=None,
+        error=None,
+        current_path=None,
+        started_at=document_notes._utc_now(),
+        finished_at=None,
+    )
+    document_notes._run_document_job(
+        repo=repo,
+        mode="selected",
+        paths=targets,
+        llm_settings={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "model": "mock"},
+        llm_chat=fake_llm,
+    )
+    job = document_notes.job_snapshot()
+    print(f"Job result: written={job.get('written')} skipped={job.get('skipped')} failed={job.get('failed')}")
+    print(f"LLM calls: {calls}")
+    notes = notes_store.load_notes_file(ROOT / "notes.json")
+    for t in targets:
+        n = notes.get(t) or {}
+        meta = n.get("meta") or {}
+        print(f"  note[{t}]: title={n.get('title')!r} source={meta.get('source')} guardian={meta.get('guardian')}")
+        body = (n.get("body") or "")[:120].replace("\n", " ")
+        print(f"    body: {body}…")
+
+
+def phase2() -> None:
+    banner("Phase 2 — GitHub PR/issue notes")
+    st = github_notes.status(ROOT)
+    print(f"gh available: {st.get('gh')}  remote={st.get('remote') or st.get('hint') or st.get('error')}")
+    if st.get("gh"):
+        res = github_notes.sync(ROOT, types=["pr", "issue"], state="all", limit=3)
+        print(f"sync ok={res.get('ok')} imported={res.get('imported')} errors={res.get('errors')}")
+        notes = notes_store.load_notes_file(ROOT / "notes.json")
+        gh_keys = sorted(k for k in notes if k.startswith("gh:"))[:5]
+        print(f"GitHub note keys: {gh_keys}")
+        if gh_keys:
+            sample = notes[gh_keys[0]]
+            gh = sample.get("github") or {}
+            print(
+                f"  sample {gh_keys[0]}: state={gh.get('state')} "
+                f"thread={len(gh.get('thread') or [])} files={len(gh.get('files') or [])} "
+                f"base={gh.get('base')}←{gh.get('head')}"
+            )
+    else:
+        # Offline demo of payload shape the UI expects
+        demo = github_notes._map_issue(
+            {
+                "number": 1,
+                "title": "Demo PR",
+                "body": "Summary of the change.",
+                "url": "https://example.com/pr/1",
+                "state": "OPEN",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "author": {"login": "you"},
+                "labels": [{"name": "docs"}],
+                "baseRefName": "main",
+                "headRefName": "feature/notes-agents",
+                "comments": [
+                    {"author": {"login": "reviewer"}, "createdAt": "2026-01-02T00:00:00Z", "body": "LGTM"}
+                ],
+                "files": [
+                    {
+                        "path": "server.py",
+                        "status": "modified",
+                        "additions": 10,
+                        "deletions": 2,
+                        "patch": "@@\n-old\n+new\n",
+                    }
+                ],
+            },
+            kind="pr",
+        )
+        print("Offline sample payload (what Inspector → GitHub renders):")
+        print(json.dumps({"title": demo["title"], "kind": demo["kind"], "github": {k: demo["github"][k] for k in ("number", "state", "base", "head", "thread", "files")}}, indent=2)[:900])
+        br = github_notes.list_branches(ROOT)
+        print(f"Local branches (metadata only): {len(br.get('branches') or [])} — sample {(br.get('branches') or [])[:5]}")
+
+
+def phase4() -> None:
+    banner("Phase 4 — Cursor / LangSmith → chats + traces")
+    # Tiny synthetic Cursor JSONL
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "demo-transcript.jsonl"
+        lines = [
+            {"role": "user", "content": "Explain server.py routes"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"path": "server.py"}, "id": "t1"},
+                    {"type": "text", "text": "Here is a short overview of the API routes."},
+                ],
+            },
+        ]
+        p.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+        res = chat_import.import_cursor(transcripts_dir=td, limit=5, path="")
+        print(f"Cursor import: ok={res.get('ok')} imported={res.get('imported')} path={res.get('path')!r}")
+        chats = notes_store.load_chats_file(ROOT / "chats.json")
+        threads = (chats.get("byPath") or {}).get("") or []
+        if threads:
+            t = threads[0]
+            print(f"  root thread: title={t.get('title')!r} source={t.get('source')} msgs={len(t.get('messages') or [])}")
+            trace = t.get("trace") or {}
+            print(f"  trace tool_calls={len(trace.get('tool_calls') or [])} runs={len(trace.get('runs') or [])}")
+            print(f"  first tool: {(trace.get('tool_calls') or [{}])[0].get('name')}")
+
+    # LangSmith without key → expected soft failure
+    ls = chat_import.import_langsmith(limit=1, path="")
+    print(f"LangSmith without key: ok={ls.get('ok')} error={ls.get('error')}")
+
+
+def phase3() -> None:
+    banner("Phase 3 — FS + CRG snapshots (compare-only)")
+    if not (ROOT / "data.json").is_file():
+        print("SKIP: no data.json")
+        return
+    a = snapshots_store.create_snapshot("demo-before", root=ROOT, crg_status={"node_count": 10, "edge_count": 5, "built_at_commit": "aaa"})
+    print(f"Snapshot A: ok={a.get('ok')} id={a.get('snapshot', {}).get('id')} nodes={a.get('snapshot', {}).get('filesystem', {}).get('nodes')}")
+    # Tweak a copy to create a diff: temporarily write a second snapshot from same file (identical)
+    # then mutate filesystem.json of B for demo
+    b = snapshots_store.create_snapshot("demo-after", root=ROOT, crg_status={"node_count": 12, "edge_count": 6, "built_at_commit": "bbb"})
+    bid = b.get("snapshot", {}).get("id")
+    if bid:
+        fs_path = snapshots_store.SNAPSHOTS_DIR / bid / "filesystem.json"
+        data = json.loads(fs_path.read_text(encoding="utf-8"))
+        # ensure tree has a fake extra file entry for path-set walk
+        tree = data.get("tree")
+        if isinstance(tree, dict):
+            children = list(tree.get("children") or [])
+            children.append({"kind": "file", "name": "__snapshot_demo_new__.txt", "loc": 3})
+            tree["children"] = children
+            fs_path.write_text(json.dumps(data), encoding="utf-8")
+        aid = a.get("snapshot", {}).get("id")
+        cmp = snapshots_store.compare(aid, bid)
+        print(
+            f"Compare A→B: added={cmp.get('fs', {}).get('added_count')} "
+            f"removed={cmp.get('fs', {}).get('removed_count')} "
+            f"changed={cmp.get('fs', {}).get('changed_count')}"
+        )
+        print(f"  added sample: {(cmp.get('fs', {}).get('added') or [])[:3]}")
+        print(f"  CRG nodes: {cmp.get('crg', {}).get('a', {}).get('node_count')} → {cmp.get('crg', {}).get('b', {}).get('node_count')}")
+        # cleanup demo snapshots
+        snapshots_store.delete_snapshot(aid)
+        snapshots_store.delete_snapshot(bid)
+        print("Cleaned up demo snapshots.")
+
+
+def main() -> None:
+    print("Notes-agents smoke demos (educational)")
+    print(f"Repo tool dir: {ROOT}")
+    print(f"gh on PATH: {bool(shutil.which('gh'))}")
+    phase1()
+    phase2()
+    phase4()
+    phase3()
+    banner("Done — how to try in the UI")
+    print(
+        """
+1) Document files: Settings → Document files… (needs Ollama/OpenAI in AI chat provider)
+2) GitHub: Inspector → GitHub → Sync (needs `gh auth login`)
+3) Chat import: Settings → Import Cursor / AI tab → Import Cursor
+4) Snapshots: Settings → Snapshots → Capture / Compare
+"""
+    )
+
+
+if __name__ == "__main__":
+    main()
