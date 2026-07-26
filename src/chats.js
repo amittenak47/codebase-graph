@@ -1,5 +1,5 @@
 export function emptyChats() {
-  return { byPath: {} };
+  return { byPath: {}, cursorTotal: 0, cursorLimit: 40, storage: "sqlite" };
 }
 
 const LOCAL_BACKUP_KEY = "codebase-graph-local-chats-v1";
@@ -61,6 +61,54 @@ export function mergeAppThreadBackup(chats) {
   return { ...base, byPath };
 }
 
+/**
+ * Merge a server hot-set refresh into current client state.
+ * - App / langsmith: take server as source of truth (then localStorage backup can still fill gaps).
+ * - Cursor: take the new hot set, but keep any Cursor threads already open in prev
+ *   that are not in the hot set (opened via search / older page).
+ */
+export function mergeHotChatsRefresh(prev, incoming) {
+  const next = incoming?.byPath ? incoming : emptyChats();
+  const prevBy = prev?.byPath || {};
+  const nextBy = { ...(next.byPath || {}) };
+
+  const hotCursorIds = new Set();
+  for (const list of Object.values(nextBy)) {
+    if (!Array.isArray(list)) continue;
+    for (const t of list) {
+      if (t?.id && (t.source || "").toLowerCase() === "cursor") hotCursorIds.add(t.id);
+    }
+  }
+
+  for (const [path, list] of Object.entries(prevBy)) {
+    if (!Array.isArray(list)) continue;
+    const extras = list.filter(
+      (t) =>
+        t?.id &&
+        (t.source || "").toLowerCase() === "cursor" &&
+        !hotCursorIds.has(t.id)
+    );
+    if (!extras.length) continue;
+    const merged = Array.isArray(nextBy[path]) ? [...nextBy[path]] : [];
+    const ids = new Set(merged.map((t) => t?.id).filter(Boolean));
+    for (const t of extras) {
+      if (ids.has(t.id)) continue;
+      merged.push(t);
+      ids.add(t.id);
+    }
+    nextBy[path] = merged;
+  }
+
+  return {
+    ...next,
+    byPath: nextBy,
+    cursorTotal: next.cursorTotal ?? prev?.cursorTotal ?? 0,
+    cursorLimit: next.cursorLimit ?? prev?.cursorLimit,
+    cursorOffset: next.cursorOffset ?? 0,
+    storage: next.storage || prev?.storage || "sqlite",
+  };
+}
+
 /** Move path-scoped app threads up to repo root and drop empties without messages. */
 export function normalizeChatsDocument(chats) {
   const base = mergeAppThreadBackup(chats?.byPath ? chats : emptyChats());
@@ -99,7 +147,14 @@ export function normalizeChatsDocument(chats) {
 
   byPath[rootKey] = root.map((t) => ({ ...t, source: t.source || "app" }));
   if (!byPath[rootKey].length) delete byPath[rootKey];
-  return { ...base, byPath };
+  return {
+    ...base,
+    byPath,
+    cursorTotal: base.cursorTotal ?? chats?.cursorTotal ?? 0,
+    cursorLimit: base.cursorLimit ?? chats?.cursorLimit,
+    cursorOffset: base.cursorOffset ?? chats?.cursorOffset ?? 0,
+    storage: base.storage || chats?.storage || "sqlite",
+  };
 }
 
 export function threadsForPath(chats, path) {
@@ -192,6 +247,14 @@ export function upsertThread(chats, path, thread) {
   else list.unshift(stored);
   byPath[key] = list;
   return { ...chats, byPath };
+}
+
+/** Pin a single Cursor (or any) thread into the working chats document. */
+export function pinThreadIntoChats(chats, path, thread) {
+  if (!thread?.id) return chats?.byPath ? chats : emptyChats();
+  const key = path ?? thread.homePath ?? "";
+  const { homePath: _hp, ...stored } = thread;
+  return upsertThread(chats?.byPath ? chats : emptyChats(), key, stored);
 }
 
 export function deleteThread(chats, path, threadId) {

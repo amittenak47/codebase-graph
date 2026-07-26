@@ -157,33 +157,205 @@ def _write_chats_stub(chats_path: Path, *, thread_count: int) -> None:
     chats_path.write_text(json.dumps(stub, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def chat_thread_count(*, db_path: Path | None = None) -> int:
+def chat_thread_count(*, db_path: Path | None = None, source: str | None = None) -> int:
     with connect(db_path) as conn:
-        row = conn.execute("SELECT COUNT(*) AS n FROM chat_threads").fetchone()
+        if source:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM chat_threads WHERE lower(COALESCE(source, 'app')) = lower(?)",
+                (source,),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT COUNT(*) AS n FROM chat_threads").fetchone()
     return int(row["n"] if row else 0)
 
 
-def load_chats_from_db(*, db_path: Path | None = None) -> dict[str, Any]:
-    """Build the chats document from chat_threads HEAD rows."""
+# Default hot set for imported Cursor archives (full corpus stays in SQLite).
+CURSOR_HOT_LIMIT = 40
+
+
+def _decode_thread_row(row: sqlite3.Row) -> tuple[str, dict[str, Any]] | None:
+    path_key = row["path_key"] if isinstance(row["path_key"], str) else ""
+    try:
+        thread = json.loads(row["payload"] or "{}")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(thread, dict) or not thread.get("id"):
+        return None
+    if not thread.get("source") and row["source"]:
+        thread = {**thread, "source": row["source"]}
+    return path_key, thread
+
+
+def load_chats_from_db(
+    *,
+    db_path: Path | None = None,
+    cursor_limit: int | None = CURSOR_HOT_LIMIT,
+    cursor_offset: int = 0,
+) -> dict[str, Any]:
+    """Build chats document: all local/app (+ langsmith) threads, top-K Cursor hot set.
+
+    Cursor archives stay in SQLite in full; only ``cursor_limit`` newest are included
+    in the default document so startup / refresh stay light. Pass ``cursor_limit=None``
+    to include every Cursor thread (imports / admin).
+    """
     by_path: dict[str, list[dict[str, Any]]] = {}
+    cursor_total = 0
     with connect(db_path) as conn:
+        # Non-cursor threads: always fully loaded (local app + langsmith).
         rows = conn.execute(
             """
-            SELECT path_key, payload
+            SELECT path_key, source, payload
             FROM chat_threads
+            WHERE lower(COALESCE(source, 'app')) != 'cursor'
             ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
             """
         ).fetchall()
+        for row in rows:
+            decoded = _decode_thread_row(row)
+            if not decoded:
+                continue
+            path_key, thread = decoded
+            by_path.setdefault(path_key, []).append(thread)
+
+        cursor_total = int(
+            conn.execute(
+                "SELECT COUNT(*) AS n FROM chat_threads WHERE lower(COALESCE(source, 'app')) = 'cursor'"
+            ).fetchone()["n"]
+        )
+
+        if cursor_limit is None:
+            c_rows = conn.execute(
+                """
+                SELECT path_key, source, payload
+                FROM chat_threads
+                WHERE lower(COALESCE(source, 'app')) = 'cursor'
+                ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
+                """
+            ).fetchall()
+        else:
+            limit = max(0, int(cursor_limit))
+            offset = max(0, int(cursor_offset or 0))
+            c_rows = conn.execute(
+                """
+                SELECT path_key, source, payload
+                FROM chat_threads
+                WHERE lower(COALESCE(source, 'app')) = 'cursor'
+                ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        for row in c_rows:
+            decoded = _decode_thread_row(row)
+            if not decoded:
+                continue
+            path_key, thread = decoded
+            by_path.setdefault(path_key, []).append(thread)
+
+    return {
+        "byPath": by_path,
+        "storage": "sqlite",
+        "cursorTotal": cursor_total,
+        "cursorLimit": cursor_limit,
+        "cursorOffset": max(0, int(cursor_offset or 0)),
+    }
+
+
+def search_cursor_threads(
+    *,
+    query: str = "",
+    limit: int = 20,
+    offset: int = 0,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Paginate / search Cursor imports without loading the full corpus into the client."""
+    limit = max(1, min(100, int(limit or 20)))
+    offset = max(0, int(offset or 0))
+    q = (query or "").strip().lower()
+    with connect(db_path) as conn:
+        if q:
+            like = f"%{q}%"
+            total = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS n FROM chat_threads
+                    WHERE lower(COALESCE(source, 'app')) = 'cursor'
+                      AND (
+                        lower(COALESCE(title, '')) LIKE ?
+                        OR lower(payload) LIKE ?
+                      )
+                    """,
+                    (like, like),
+                ).fetchone()["n"]
+            )
+            rows = conn.execute(
+                """
+                SELECT path_key, source, payload
+                FROM chat_threads
+                WHERE lower(COALESCE(source, 'app')) = 'cursor'
+                  AND (
+                    lower(COALESCE(title, '')) LIKE ?
+                    OR lower(payload) LIKE ?
+                  )
+                ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (like, like, limit, offset),
+            ).fetchall()
+        else:
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM chat_threads WHERE lower(COALESCE(source, 'app')) = 'cursor'"
+                ).fetchone()["n"]
+            )
+            rows = conn.execute(
+                """
+                SELECT path_key, source, payload
+                FROM chat_threads
+                WHERE lower(COALESCE(source, 'app')) = 'cursor'
+                ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+    threads: list[dict[str, Any]] = []
     for row in rows:
-        path_key = row["path_key"] if isinstance(row["path_key"], str) else ""
-        try:
-            thread = json.loads(row["payload"] or "{}")
-        except json.JSONDecodeError:
+        decoded = _decode_thread_row(row)
+        if not decoded:
             continue
-        if not isinstance(thread, dict) or not thread.get("id"):
-            continue
-        by_path.setdefault(path_key, []).append(thread)
-    return {"byPath": by_path, "storage": "sqlite"}
+        path_key, thread = decoded
+        threads.append({**thread, "homePath": path_key})
+    return {
+        "threads": threads,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "query": query or "",
+    }
+
+
+def get_chat_thread(
+    path_key: str,
+    thread_id: str,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    with connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT path_key, source, payload
+            FROM chat_threads
+            WHERE path_key = ? AND thread_id = ?
+            """,
+            (path_key if isinstance(path_key, str) else "", thread_id),
+        ).fetchone()
+    if not row:
+        return None
+    decoded = _decode_thread_row(row)
+    if not decoded:
+        return None
+    path, thread = decoded
+    return {"path": path, "thread": thread}
 
 
 def migrate_chats_json_to_db(
@@ -238,10 +410,20 @@ def migrate_chats_json_to_db(
     }
 
 
-def ensure_chats_db(chats_path: Path, *, db_path: Path | None = None) -> dict[str, Any]:
+def ensure_chats_db(
+    chats_path: Path,
+    *,
+    db_path: Path | None = None,
+    cursor_limit: int | None = CURSOR_HOT_LIMIT,
+    cursor_offset: int = 0,
+) -> dict[str, Any]:
     """Ensure DB HEAD exists (migrate legacy JSON if needed) and return chats."""
     migrate_chats_json_to_db(chats_path, db_path=db_path)
-    return load_chats_from_db(db_path=db_path)
+    return load_chats_from_db(
+        db_path=db_path,
+        cursor_limit=cursor_limit,
+        cursor_offset=cursor_offset,
+    )
 
 
 def _upsert_thread_row(

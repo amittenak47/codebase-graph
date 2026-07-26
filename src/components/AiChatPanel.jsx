@@ -5,6 +5,7 @@ import {
   fetchCrgContext,
   fetchSemanticSearch,
   restoreChatRevision,
+  searchCursorThreads,
 } from "../api";
 import {
   filterThreads,
@@ -19,6 +20,7 @@ import {
   deleteThread,
   homePathForThread,
   newThread,
+  pinThreadIntoChats,
   upsertThread,
   visibleThreads,
 } from "../chats";
@@ -92,12 +94,21 @@ export default function AiChatPanel({
     }
     return counts;
   }, [threads]);
+  const cursorTotal = Number(chats?.cursorTotal) || 0;
+  const cursorHotLimit = Number(chats?.cursorLimit) || filterCounts.cursor;
+  const hasMoreCursor = cursorTotal > filterCounts.cursor;
   const visibleFilters = useMemo(
-    () => THREAD_FILTERS.filter((f) => f.id === "all" || filterCounts[f.id] > 0),
-    [filterCounts]
+    () => THREAD_FILTERS.filter((f) => f.id === "all" || filterCounts[f.id] > 0 || (f.id === "cursor" && cursorTotal > 0)),
+    [filterCounts, cursorTotal]
   );
   const [activeId, setActiveId] = useState(filteredThreads[0]?.id || threads[0]?.id || null);
   const [draft, setDraft] = useState("");
+  const [cursorQuery, setCursorQuery] = useState("");
+  const [cursorHits, setCursorHits] = useState([]);
+  const [cursorSearchMeta, setCursorSearchMeta] = useState({ total: 0, offset: 0 });
+  const [cursorSearching, setCursorSearching] = useState(false);
+  const [cursorSearchError, setCursorSearchError] = useState("");
+  const cursorSearchTimer = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState([]);
@@ -107,10 +118,11 @@ export default function AiChatPanel({
   const pinHandled = useRef(null);
 
   useEffect(() => {
+    if (sourceFilter === "cursor" && (filterCounts.cursor > 0 || cursorTotal > 0)) return;
     if (sourceFilter !== "all" && filterCounts[sourceFilter] === 0) {
       setSourceFilter("all");
     }
-  }, [sourceFilter, filterCounts]);
+  }, [sourceFilter, filterCounts, cursorTotal]);
 
   useEffect(() => {
     if (!filteredThreads.some((t) => t.id === activeId)) {
@@ -438,6 +450,45 @@ export default function AiChatPanel({
     }
   }
 
+  async function runCursorSearch(query, offset = 0, append = false) {
+    setCursorSearching(true);
+    setCursorSearchError("");
+    try {
+      const result = await searchCursorThreads({ query, limit: 20, offset });
+      const hits = Array.isArray(result.threads) ? result.threads : [];
+      setCursorHits((prev) => (append ? [...prev, ...hits] : hits));
+      setCursorSearchMeta({
+        total: Number(result.total) || 0,
+        offset: Number(result.offset) || 0,
+        limit: Number(result.limit) || 20,
+      });
+    } catch (err) {
+      setCursorSearchError(err.message || String(err) || "Search failed");
+      if (!append) setCursorHits([]);
+    } finally {
+      setCursorSearching(false);
+    }
+  }
+
+  function handleCursorQueryChange(value) {
+    setCursorQuery(value);
+    if (cursorSearchTimer.current) clearTimeout(cursorSearchTimer.current);
+    cursorSearchTimer.current = setTimeout(() => {
+      runCursorSearch(value.trim(), 0, false);
+    }, 280);
+  }
+
+  async function handleOpenCursorHit(hit) {
+    if (!hit?.id || !onChatsChange) return;
+    const home = typeof hit.homePath === "string" ? hit.homePath : "";
+    const next = pinThreadIntoChats(chats, home, hit);
+    await onChatsChange(next);
+    setActiveId(hit.id);
+    setSourceFilter("cursor");
+  }
+
+  const showCursorFinder = sourceFilter === "cursor" || sourceFilter === "all";
+
   return (
     <div className="ai-panel">
       <div className="ai-sidebar">
@@ -455,13 +506,87 @@ export default function AiChatPanel({
               onChange={(e) => setSourceFilter(e.target.value)}
               aria-label="Filter threads by source"
             >
-              {visibleFilters.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label} ({filterCounts[f.id] ?? 0})
-                </option>
-              ))}
+              {visibleFilters.map((f) => {
+                let label = `${f.label} (${filterCounts[f.id] ?? 0})`;
+                if (f.id === "cursor" && cursorTotal > filterCounts.cursor) {
+                  label = `${f.label} (${filterCounts.cursor} of ${cursorTotal})`;
+                }
+                return (
+                  <option key={f.id} value={f.id}>
+                    {label}
+                  </option>
+                );
+              })}
             </select>
           </label>
+        ) : null}
+        {showCursorFinder && (hasMoreCursor || cursorTotal > 0) ? (
+          <div className="ai-cursor-finder">
+            <label className="ai-cursor-finder-label">
+              <span className="sr-only">Find older Cursor threads</span>
+              <input
+                type="search"
+                className="cg-input ai-cursor-finder-input"
+                placeholder={
+                  hasMoreCursor
+                    ? `Find older Cursor threads (${cursorTotal} in DB)…`
+                    : "Search Cursor threads…"
+                }
+                value={cursorQuery}
+                onChange={(e) => handleCursorQueryChange(e.target.value)}
+                onFocus={() => {
+                  if (!cursorHits.length && !cursorSearching) runCursorSearch(cursorQuery.trim(), 0, false);
+                }}
+              />
+            </label>
+            {hasMoreCursor && !cursorQuery.trim() && !cursorHits.length ? (
+              <p className="ai-cursor-finder-hint muted">
+                Sidebar keeps newest {cursorHotLimit || 40}. Search to open older archives without scrolling.
+              </p>
+            ) : null}
+            {cursorSearchError ? <p className="ai-cursor-finder-error">{cursorSearchError}</p> : null}
+            {cursorHits.length > 0 ? (
+              <ul className="ai-cursor-hits">
+                {cursorHits.map((hit) => {
+                  const already = threads.some((t) => t.id === hit.id);
+                  return (
+                    <li key={hit.id}>
+                      <button
+                        type="button"
+                        className={`ai-cursor-hit${already ? " is-loaded" : ""}`}
+                        onClick={() => handleOpenCursorHit(hit)}
+                        title={already ? "Already in sidebar" : "Open into sidebar"}
+                      >
+                        <span className="ai-cursor-hit-title">{threadDisplayTitle(hit)}</span>
+                        <span className="ai-cursor-hit-meta">
+                          {already ? "open · " : ""}
+                          {(hit.messages?.length || 0)} msgs
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+            {cursorSearching ? <p className="muted ai-cursor-finder-hint">Searching…</p> : null}
+            {!cursorSearching &&
+            cursorHits.length > 0 &&
+            cursorHits.length + (cursorSearchMeta.offset || 0) < (cursorSearchMeta.total || 0) ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm ai-cursor-more-btn"
+                onClick={() =>
+                  runCursorSearch(
+                    cursorQuery.trim(),
+                    (cursorSearchMeta.offset || 0) + (cursorSearchMeta.limit || 20),
+                    true
+                  )
+                }
+              >
+                Load more
+              </button>
+            ) : null}
+          </div>
         ) : null}
         <ul className="ai-thread-list">
           {filteredThreads.length === 0 && (

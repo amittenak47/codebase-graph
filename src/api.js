@@ -86,18 +86,42 @@ export async function saveFile(path, content) {
   return payload;
 }
 
-export async function fetchChats() {
-  const r = await fetch("/api/chats");
+export const CURSOR_HOT_LIMIT = 40;
+
+export async function fetchChats({ cursorLimit = CURSOR_HOT_LIMIT, cursorOffset = 0 } = {}) {
+  const q = new URLSearchParams();
+  if (cursorLimit == null || cursorLimit < 0) q.set("cursorLimit", "all");
+  else q.set("cursorLimit", String(cursorLimit));
+  if (cursorOffset) q.set("cursorOffset", String(cursorOffset));
+  const r = await fetch(`/api/chats?${q}`);
   if (!r.ok) {
-    const fallback = await fetch("/chats.json");
-    if (!fallback.ok) return { byPath: {} };
-    const data = await fallback.json();
-    // Legacy file or sqlite stub — stub has empty byPath; prefer API.
-    if (data?.storage === "sqlite") return { byPath: {} };
-    return data;
+    // Never treat the sqlite stub (empty byPath) as authoritative — that wipes Cursor imports.
+    throw new Error(`Load chats failed (${r.status})`);
   }
   const payload = await r.json();
   return payload.chats ?? payload;
+}
+
+/** Search / paginate Cursor archives that are outside the hot set. */
+export async function searchCursorThreads({ query = "", limit = 20, offset = 0 } = {}) {
+  const q = new URLSearchParams({
+    q: query || "",
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const r = await fetch(`/api/chats/cursor?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Search Cursor threads failed (${r.status})`);
+  return payload;
+}
+
+/** Fetch one thread by id so it can be pinned into the working set. */
+export async function fetchChatThread(path = "", threadId) {
+  const q = new URLSearchParams({ path: path ?? "", thread: threadId });
+  const r = await fetch(`/api/chats/thread?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Load thread failed (${r.status})`);
+  return payload;
 }
 
 /** Persist chats. Default mode upserts local/app threads only (keeps payloads small). */

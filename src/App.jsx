@@ -18,7 +18,7 @@ import CommandPalette from "./components/CommandPalette";
 import FileWorkspace from "./components/FileWorkspace";
 import SettingsModal from "./components/SettingsModal";
 import { loadBookmarks, saveBookmarks } from "./bookmarks";
-import { emptyChats, normalizeChatsDocument, backupAppThreads } from "./chats";
+import { emptyChats, normalizeChatsDocument, backupAppThreads, mergeHotChatsRefresh } from "./chats";
 import { loadUiSettings, saveUiSettings } from "./uiSettings";
 import { buildStructuralGraph, toRelPath } from "./structuralGraph";
 import { useCrgJob } from "./useCrgJob";
@@ -216,10 +216,12 @@ export default function App() {
 
   const refreshChats = useCallback(async () => {
     const c = await fetchChats();
-    const normalized = normalizeChatsDocument(c?.byPath ? c : emptyChats());
-    setChats(normalized);
-    backupAppThreads(normalized);
-    return normalized;
+    setChats((prev) => {
+      const merged = mergeHotChatsRefresh(prev, c?.byPath ? c : emptyChats());
+      const normalized = normalizeChatsDocument(merged);
+      backupAppThreads(normalized);
+      return normalized;
+    });
   }, []);
 
   useEffect(() => {

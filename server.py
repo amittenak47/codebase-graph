@@ -16,7 +16,9 @@ Serves:
   POST     /api/notes/history/delete   # { id: revisionId }
   POST     /api/notes/document         # bulk LLM document files → path notes
   GET      /api/notes/document/status
-  GET/PUT  /api/chats
+  GET/PUT  /api/chats                  # GET ?cursorLimit=&cursorOffset= (top-K Cursor hot set)
+  GET      /api/chats/cursor?q=&limit=&offset=   # search / paginate Cursor imports
+  GET      /api/chats/thread?path=&thread=       # fetch one thread into working set
   GET      /api/chats/history?path=&thread=&limit=
   POST     /api/chats/restore          # { id: revisionId }
   POST     /api/chats/import           # cursor | langsmith → threads + trace
@@ -396,11 +398,72 @@ class Handler(BaseHTTPRequestHandler):
             return json_response(self, 200, snapshots_store.compare(a, b))
 
         if parsed.path == "/api/chats":
+            qs = parse_qs(parsed.query)
+            cursor_limit = notes_store.CURSOR_HOT_LIMIT
+            cursor_offset = 0
+            raw_limit = (qs.get("cursorLimit") or qs.get("cursor_limit") or [None])[0]
+            raw_offset = (qs.get("cursorOffset") or qs.get("cursor_offset") or ["0"])[0]
+            if raw_limit is not None and str(raw_limit).strip().lower() in ("all", "none", "-1"):
+                cursor_limit = None
+            elif raw_limit is not None:
+                try:
+                    cursor_limit = max(0, int(raw_limit))
+                except ValueError:
+                    cursor_limit = notes_store.CURSOR_HOT_LIMIT
             try:
-                chats = notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+                cursor_offset = max(0, int(raw_offset))
+            except ValueError:
+                cursor_offset = 0
+            try:
+                chats = notes_store.ensure_chats_db(
+                    CHATS_PATH,
+                    db_path=NOTES_DB_PATH,
+                    cursor_limit=cursor_limit,
+                    cursor_offset=cursor_offset,
+                )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             return json_response(self, 200, {"chats": chats})
+
+        if parsed.path == "/api/chats/cursor":
+            qs = parse_qs(parsed.query)
+            q = unquote((qs.get("q") or qs.get("query") or [""])[0])
+            try:
+                limit = int((qs.get("limit") or ["20"])[0])
+            except ValueError:
+                limit = 20
+            try:
+                offset = int((qs.get("offset") or ["0"])[0])
+            except ValueError:
+                offset = 0
+            try:
+                notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+                result = notes_store.search_cursor_threads(
+                    query=q,
+                    limit=limit,
+                    offset=offset,
+                    db_path=NOTES_DB_PATH,
+                )
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            return json_response(self, 200, result)
+
+        if parsed.path == "/api/chats/thread":
+            qs = parse_qs(parsed.query)
+            path_key = unquote((qs.get("path") or [""])[0])
+            thread_id = unquote((qs.get("thread") or [""])[0])
+            if not thread_id:
+                return json_response(self, 400, {"error": "thread required"})
+            try:
+                notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+                found = notes_store.get_chat_thread(
+                    path_key, thread_id, db_path=NOTES_DB_PATH
+                )
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
+            if not found:
+                return json_response(self, 404, {"error": "thread not found"})
+            return json_response(self, 200, found)
 
         if parsed.path == "/api/chats/history":
             qs = parse_qs(parsed.query)
@@ -892,7 +955,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
-            chats = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
+            chats = notes_store.load_chats_from_db(
+                db_path=NOTES_DB_PATH,
+                cursor_limit=notes_store.CURSOR_HOT_LIMIT,
+            )
             return json_response(
                 self,
                 200,
@@ -940,7 +1006,10 @@ class Handler(BaseHTTPRequestHandler):
                 revisions = notes_store.save_chats_with_history(
                     CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode=mode
                 )
-                saved = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
+                saved = notes_store.load_chats_from_db(
+                    db_path=NOTES_DB_PATH,
+                    cursor_limit=notes_store.CURSOR_HOT_LIMIT,
+                )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             return json_response(
