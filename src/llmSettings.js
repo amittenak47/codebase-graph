@@ -7,27 +7,48 @@ export const DEFAULT_LLM_SETTINGS = {
   model: "gpt-4o-mini",
 };
 
-/** Common models per provider for pickers (custom values still allowed). */
-export const MODEL_OPTIONS = {
+/**
+ * Model presets per provider.
+ * Groups show as <optgroup> labels in ModelPicker.
+ * Custom ids are always allowed via "Custom…".
+ */
+export const MODEL_PRESETS = {
   openai: [
-    "gpt-4o-mini",
-    "gpt-4o",
-    "gpt-4.1-mini",
-    "gpt-4.1",
-    "o4-mini",
-    "o3-mini",
+    {
+      label: "Frontier",
+      models: ["gpt-4o", "gpt-4.1", "o3-mini", "o4-mini"],
+    },
+    {
+      label: "Efficient",
+      models: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano"],
+    },
   ],
   ollama: [
-    "granite4.1:8b-instruct-q4_K_M",
-    "granite-4.1-instruct-q4",
-    "llama3.2",
-    "llama3.1",
-    "qwen2.5",
-    "mistral",
-    "codellama",
-    "deepseek-coder-v2",
+    {
+      label: "Local instruct",
+      models: [
+        "llama3.2",
+        "llama3.1",
+        "qwen2.5",
+        "mistral",
+        "codellama",
+        "deepseek-coder-v2",
+      ],
+    },
+    {
+      label: "Granite (local)",
+      models: ["granite4.1:8b-instruct-q4_K_M", "granite-4.1-instruct-q4"],
+    },
   ],
 };
+
+/** Flat list (back-compat for callers that only need ids). */
+export const MODEL_OPTIONS = Object.fromEntries(
+  Object.entries(MODEL_PRESETS).map(([provider, groups]) => [
+    provider,
+    groups.flatMap((g) => g.models),
+  ])
+);
 
 export function loadLlmSettings() {
   try {
@@ -64,4 +85,8 @@ export function providerPresets(provider) {
 
 export function modelsForProvider(provider) {
   return MODEL_OPTIONS[provider] || MODEL_OPTIONS.openai;
+}
+
+export function modelGroupsForProvider(provider) {
+  return MODEL_PRESETS[provider] || MODEL_PRESETS.openai;
 }

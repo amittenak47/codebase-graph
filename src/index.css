@@ -2710,6 +2710,9 @@ html[data-theme="dark"] .text-btn.accent {
 
 .ide-code-pane {
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .code-toolbar {
@@ -2718,6 +2721,7 @@ html[data-theme="dark"] .text-btn.accent {
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
+  flex: 0 0 auto;
 }
 
 .code-lang {
@@ -2733,13 +2737,38 @@ html[data-theme="dark"] .text-btn.accent {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  height: 40px;
+  flex: 0 0 40px;
+  box-sizing: border-box;
+  padding: 0 10px;
   margin-bottom: 8px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--accent-soft);
   font-size: 12px;
   color: var(--ink-secondary);
+  overflow: hidden;
+  contain: strict;
+}
+
+.selection-bar.is-empty {
+  background: transparent;
+  color: var(--muted);
+}
+
+.selection-bar [data-sel-label] {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.selection-bar-placeholder {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .monaco-wrap {
@@ -2748,6 +2777,47 @@ html[data-theme="dark"] .text-btn.accent {
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
+  /* Isolate editor from parent user-select rules */
+  user-select: text;
+  position: relative;
+}
+
+.settings-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-tip-mark {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-elevated, transparent);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+}
+
+.settings-tip-mark:hover {
+  color: var(--accent-ink, var(--ink));
+  border-color: var(--accent);
+}
+
+.settings-subhead {
+  margin: 14px 0 8px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--ink-secondary);
+}
+
+.settings-subhead:first-child {
+  margin-top: 0;
 }
 
 .sel-note-list {

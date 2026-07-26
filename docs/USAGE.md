@@ -58,24 +58,24 @@ Hide nodes from the inspector; unhide from the toolbar.
 
 - Path and selection note bodies are **Markdown** (GFM). Use Preview in the Notes tab; Overview renders Markdown too.
 - **Delete** removes the current note (history keeps a copy). History **×** removes only that revision. **⧉** duplicates a revision and saves it as the current note.
-- **Document files…** (Settings → Document files, or Command Palette) runs an in-app LLM job over the filesystem tree and writes path notes with `meta.source = "llm-document"`. Scope: missing only or all. Progress appears in the notification bell. Optional **Guardian** gate loads rubrics from `GRANITE_GUIDELINES_DIR` or `document.guidelines_dir` (external folder — not shipped in this repo). Local scaffold: `C:\Users\Amit\Models\granite-doc-stack\`.
+- **Document files…** (Settings → **AI** → Document files, or Command Palette) runs an in-app LLM job over the filesystem tree and writes path notes with `meta.source = "llm-document"`. Scope: missing only or all. Progress appears in the notification bell. Optional **quality gate** (Guardian-compatible) loads rubrics from `GRANITE_GUIDELINES_DIR` or `document.guidelines_dir` (external folder — not shipped in this repo). Local scaffold: `C:\Users\Amit\Models\granite-doc-stack\`.
 - Auto-documented notes show an **Auto-documented** badge in the Notes panel.
 
 ## GitHub knowledge
 
-- Settings → **Sync PRs & issues** (or Inspector → **GitHub** → Sync) uses the `gh` CLI to import notes keyed `gh:pr:N` / `gh:issue:N` with full comment threads and file patches.
+- Settings → **GitHub** → Sync PRs & issues (or Inspector → **GitHub** → Sync) uses the `gh` CLI to import notes keyed `gh:pr:N` / `gh:issue:N` with full comment threads and file patches.
 - Detail view: Markdown summary, scrollable thread, read-only Monaco diff for each file. Branch names are badges only — no full branch tree / graph swap.
 - Optional branch tip vs HEAD lists changed files (patch metadata), same idea as PR files.
 
 ## Chat import & traces
 
-- Settings → **Import Cursor** / **Import LangSmith** (or AI panel **Import Cursor**) loads threads into `chats.json` under path `""` (repo root) by default, with optional `trace` (tool calls / runs).
+- Settings → **Knowledge** → **Import Cursor** / **Import LangSmith** (or AI panel **Import Cursor**) loads threads into `chats.json` under path `""` (repo root) by default, with optional `trace` (tool calls / runs).
 - Thread list shows a **source** badge (`cursor` / `langsmith`). Expand **Trace** under assistant turns when present.
 - LangSmith needs `backends.json` `langsmith.api_key` + `project` (or env `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT`).
 
 ## Snapshots
 
-- Settings → **Snapshots**: **Capture** copies `data.json` (+ optional `.code-review-graph`) under `snapshots/{id}/`. **Compare** reports added/removed/changed file paths and CRG count delta. Restore is not implemented (compare-only).
+- Settings → **Knowledge** → **Snapshots**: **Capture** copies `data.json` (+ optional `.code-review-graph`) under `snapshots/{id}/`. **Compare** reports added/removed/changed file paths and CRG count delta. Restore is not implemented (compare-only).
 
 ## Notifications
 
@@ -83,4 +83,4 @@ The bell next to Settings collects toasts, CRG Build / Update / Embed progress, 
 
 ## AI chat
 
-Settings → **AI chat provider**: OpenAI-compatible or Ollama (e.g. Granite 4.1 Instruct Q4). Keys stay in the browser; requests go through the local Python server.
+Settings → **AI** → Chat provider: OpenAI-compatible or Ollama (frontier + local model presets). Keys stay in the browser; requests go through the local Python server.

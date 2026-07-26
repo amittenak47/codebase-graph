@@ -46,7 +46,8 @@ python server.py
 
 ## Usage
 
-Day-to-day reference: [`docs/USAGE.md`](docs/USAGE.md).
+Day-to-day reference: [`docs/USAGE.md`](docs/USAGE.md).  
+Progress / roadmap on this branch: [`docs/STATUS.md`](docs/STATUS.md).
 
 - **Double-click** a directory to **focus** it — the graph compacts to that subtree (parent stub + children), so deep navigation stays readable.
 - **Drag nodes** to rearrange; use **Stretch** / **Depth** sliders to space the layout; **Reset positions** clears manual placement.
@@ -78,7 +79,7 @@ Paths are sandboxed to `root_path` in `data.json`.
 
 ## Later (deferred)
 
-claude-context (semantic), Serena (LSP refine), CodeGraph as CRG alternate, RPG/ZeroRepo Plan mode — see [`docs/USAGE.md`](docs/USAGE.md).
+See [`docs/STATUS.md`](docs/STATUS.md) for what’s done on `feature/notes-agents` and what’s next (shared Cursor threads, LangSmith on in-app chat, locked docs notes, git branch workflows). Also: CodeGraph as CRG alternate, RPG/ZeroRepo Plan mode — [`docs/USAGE.md`](docs/USAGE.md).
 
 ## Layout modes for the tool itself
 

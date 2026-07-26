@@ -186,8 +186,12 @@ export default function Inspector({
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const ctxDisposable = useRef(null);
+  const selectionRef = useRef(null);
+  const selectionBarRef = useRef(null);
   const didDragEdgeRef = useRef(false);
   const edgeListenersRef = useRef(null);
+  /** When true, fileContent changed from the editor itself — skip setValue. */
+  const skipEditorSyncRef = useRef(false);
 
   const clearEdgeListeners = useCallback(() => {
     const L = edgeListenersRef.current;
@@ -267,6 +271,8 @@ export default function Inspector({
   useEffect(() => {
     setTab("overview");
     setSelection(null);
+    selectionRef.current = null;
+    paintSelectionBar(null);
     setCtxMenu(null);
     setPendingAiPin(null);
     setShowDiff(false);
@@ -319,6 +325,21 @@ export default function Inspector({
       cancelled = true;
     };
   }, [filePath]);
+
+  // Push external buffer changes (load / restore) into Monaco without a controlled
+  // `value` prop — re-applying value on React re-renders freezes mouse selection.
+  useEffect(() => {
+    if (skipEditorSyncRef.current) {
+      skipEditorSyncRef.current = false;
+      return;
+    }
+    if (showDiff || !filePath || isImagePath(filePath)) return;
+    const ed = editorRef.current;
+    const model = ed?.getModel?.();
+    if (!model) return;
+    if (model.getValue() === fileContent) return;
+    model.setValue(fileContent);
+  }, [fileContent, filePath, showDiff]);
 
   useEffect(() => {
     return () => {
@@ -388,6 +409,16 @@ export default function Inspector({
     }
   }
 
+  function writeEditorValue(text) {
+    const ed = editorRef.current;
+    const model = ed?.getModel?.();
+    if (!model) return;
+    if (model.getValue() === text) return;
+    // Prefer setValue over controlled `value` prop — re-applying controlled
+    // value on React re-renders resets/freezes mouse selection.
+    model.setValue(text);
+  }
+
   async function handleSaveFile() {
     try {
       await saveFile(filePath, fileContent);
@@ -402,6 +433,7 @@ export default function Inspector({
 
   function handleRestoreAll() {
     setFileContent(baselineContent);
+    writeEditorValue(baselineContent);
     setFileStatus("Restored to last saved");
     setTab("code");
   }
@@ -413,13 +445,14 @@ export default function Inspector({
       return;
     }
     setTab("code");
-    const endCol = 1;
+    const model = ed.getModel();
+    const endColumn = model ? model.getLineMaxColumn(sel.endLine) : 1;
     ed.revealLineInCenter(sel.startLine);
     ed.setSelection({
       startLineNumber: sel.startLine,
       startColumn: 1,
       endLineNumber: sel.endLine,
-      endColumn: endCol,
+      endColumn,
     });
     ed.focus();
   }
@@ -466,16 +499,50 @@ export default function Inspector({
     setTab("ai");
   }
 
-  function captureSelectionFromEditor(editor) {
-    const model = editor.getModel();
-    if (!model) return null;
-    const sel = editor.getSelection();
-    if (!sel || sel.isEmpty()) return null;
+  /** Monaco ends a whole-line drag at nextLine:col1 — don't count that empty line. */
+  function selectionFromMonaco(sel, model) {
+    if (!sel || sel.isEmpty() || !model) return null;
+    let startLine = sel.startLineNumber;
+    let endLine = sel.endLineNumber;
+    if (sel.endColumn <= 1 && endLine > startLine) endLine -= 1;
     return {
-      startLine: sel.startLineNumber,
-      endLine: sel.endLineNumber,
+      startLine,
+      endLine,
       text: model.getValueInRange(sel),
     };
+  }
+
+  function captureSelectionFromEditor(editor) {
+    if (!editor) return null;
+    const model = editor.getModel();
+    if (!model) return null;
+    return selectionFromMonaco(editor.getSelection(), model);
+  }
+
+  /** Update the pin bar without React state — setState mid-drag freezes Monaco selection. */
+  function paintSelectionBar(next) {
+    selectionRef.current = next;
+    const bar = selectionBarRef.current;
+    if (!bar) return;
+    const label = bar.querySelector("[data-sel-label]");
+    const actions = bar.querySelector("[data-sel-actions]");
+    if (!next) {
+      bar.classList.add("is-empty");
+      bar.setAttribute("aria-hidden", "true");
+      if (label) {
+        label.textContent = "Select code to pin";
+        label.classList.add("selection-bar-placeholder");
+      }
+      if (actions) actions.hidden = true;
+    } else {
+      bar.classList.remove("is-empty");
+      bar.setAttribute("aria-hidden", "false");
+      if (label) {
+        label.textContent = `Selection L${next.startLine}–${next.endLine}`;
+        label.classList.remove("selection-bar-placeholder");
+      }
+      if (actions) actions.hidden = false;
+    }
   }
 
   function attachEditor(editor, monaco) {
@@ -483,24 +550,16 @@ export default function Inspector({
     monacoRef.current = monaco;
     ctxDisposable.current?.dispose?.();
 
-    editor.onDidChangeCursorSelection((e) => {
-      const model = editor.getModel();
-      if (!model) return;
-      const sel = e.selection;
-      if (sel.startLineNumber === sel.endLineNumber && sel.startColumn === sel.endColumn) {
-        setSelection(null);
-        return;
-      }
-      const text = model.getValueInRange(sel);
-      setSelection({
-        startLine: sel.startLineNumber,
-        endLine: sel.endLineNumber,
-        text,
-      });
-      setSelTitle(`Lines ${sel.startLineNumber}–${sel.endLineNumber}`);
-    });
+    const disposables = [];
 
-    ctxDisposable.current = editor.addAction({
+    disposables.push(
+      editor.onDidChangeCursorSelection((e) => {
+        const model = editor.getModel();
+        paintSelectionBar(selectionFromMonaco(e.selection, model));
+      })
+    );
+
+    const action = editor.addAction({
       id: "codebase-graph-context-pins",
       label: "Pin selection…",
       contextMenuGroupId: "navigation",
@@ -509,10 +568,11 @@ export default function Inspector({
       run: () => {
         const sel = captureSelectionFromEditor(editor);
         if (!sel) return;
+        paintSelectionBar(sel);
         setSelection(sel);
         setSelTitle(`Lines ${sel.startLine}–${sel.endLine}`);
-        const dom = editor.getDomNode();
-        const rect = dom?.getBoundingClientRect();
+        const domNode = editor.getDomNode();
+        const rect = domNode?.getBoundingClientRect();
         setCtxMenu({
           x: (rect?.left || 0) + 48,
           y: (rect?.top || 0) + 48,
@@ -520,35 +580,80 @@ export default function Inspector({
         });
       },
     });
+    disposables.push(action);
 
     const dom = editor.getDomNode();
+    const onContextMenu = (ev) => {
+      const sel = captureSelectionFromEditor(editor);
+      if (!sel) {
+        setCtxMenu(null);
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      paintSelectionBar(sel);
+      setSelection(sel);
+      setSelTitle(`Lines ${sel.startLine}–${sel.endLine}`);
+      setCtxMenu({ x: ev.clientX, y: ev.clientY, selection: sel });
+    };
     if (dom) {
-      dom.addEventListener("contextmenu", (ev) => {
-        const sel = captureSelectionFromEditor(editor);
-        if (!sel) {
-          setCtxMenu(null);
-          return;
-        }
-        ev.preventDefault();
-        ev.stopPropagation();
-        setSelection(sel);
-        setSelTitle(`Lines ${sel.startLine}–${sel.endLine}`);
-        setCtxMenu({ x: ev.clientX, y: ev.clientY, selection: sel });
-      });
+      dom.addEventListener("contextmenu", onContextMenu);
     }
+
+    ctxDisposable.current = {
+      dispose() {
+        for (const d of disposables) {
+          try {
+            d?.dispose?.();
+          } catch {
+            /* ignore */
+          }
+        }
+        if (dom) dom.removeEventListener("contextmenu", onContextMenu);
+      },
+    };
+  }
+
+  const editorOptions = useMemo(
+    () => ({
+      readOnly,
+      fontSize: 13,
+      fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+      minimap: { enabled: true, scale: 0.75 },
+      scrollBeyondLastLine: false,
+      wordWrap: "off",
+      automaticLayout: true,
+      padding: { top: 8 },
+      renderLineHighlight: "line",
+      smoothScrolling: true,
+      contextmenu: true,
+      multiCursorModifier: "alt",
+      // Prefer normal text selection over column / drag-and-drop quirks.
+      columnSelection: false,
+      dragAndDrop: false,
+    }),
+    [readOnly]
+  );
+
+  function currentEditorSelection() {
+    return selectionRef.current || captureSelectionFromEditor(editorRef.current);
   }
 
   function pinSelectionToNotes(sel) {
+    const next = sel || currentEditorSelection();
+    if (!next) return;
     setCtxMenu(null);
-    setSelection(sel);
-    setSelTitle(`Lines ${sel.startLine}–${sel.endLine}`);
-    setSelBody(sel.text);
+    setSelection(next);
+    setSelTitle(`Lines ${next.startLine}–${next.endLine}`);
+    setSelBody(next.text);
     setTab("notes");
   }
 
   function pinSelectionToAi(sel) {
+    const next = sel || currentEditorSelection();
+    if (!next) return;
     setCtxMenu(null);
-    setPendingAiPin(sel);
+    setPendingAiPin(next);
     setTab("ai");
   }
 
@@ -942,23 +1047,27 @@ export default function Inspector({
                       {fileStatus && <span className="status-msg">{fileStatus}</span>}
                     </div>
                   </div>
-                  {!showDiff && selection && (
-                    <div className="selection-bar">
-                      <span>
-                        Selection L{selection.startLine}–{selection.endLine}
+                  {!showDiff && (
+                    <div
+                      ref={selectionBarRef}
+                      className="selection-bar is-empty"
+                      aria-hidden="true"
+                    >
+                      <span data-sel-label className="selection-bar-placeholder">
+                        Select code to pin
                       </span>
-                      <div className="btn-row">
+                      <div data-sel-actions className="btn-row" hidden>
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
-                          onClick={() => pinSelectionToNotes(selection)}
+                          onClick={() => pinSelectionToNotes()}
                         >
                           Pin to notes
                         </button>
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
-                          onClick={() => pinSelectionToAi(selection)}
+                          onClick={() => pinSelectionToAi()}
                         >
                           Pin to AI
                         </button>
@@ -986,28 +1095,19 @@ export default function Inspector({
                     ) : (
                       <Editor
                         height="100%"
+                        path={filePath || "untitled"}
                         language={languageFromPath(filePath)}
                         theme={theme}
-                        value={fileContent}
+                        defaultValue={fileContent}
                         onChange={(v) => {
                           if (readOnly) return;
+                          skipEditorSyncRef.current = true;
                           setFileContent(v ?? "");
                           setFileStatus("");
                         }}
                         onMount={attachEditor}
-                        options={{
-                          readOnly,
-                          fontSize: 13,
-                          fontFamily: "IBM Plex Mono, ui-monospace, monospace",
-                          minimap: { enabled: true, scale: 0.75 },
-                          scrollBeyondLastLine: false,
-                          wordWrap: "on",
-                          automaticLayout: true,
-                          padding: { top: 8 },
-                          renderLineHighlight: "line",
-                          smoothScrolling: true,
-                          contextmenu: true,
-                        }}
+                        keepCurrentModel
+                        options={editorOptions}
                       />
                     )}
                   </div>
