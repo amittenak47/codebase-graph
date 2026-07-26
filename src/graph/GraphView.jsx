@@ -447,7 +447,7 @@ export default function GraphView({
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [toolsExpanded, setToolsExpanded] = useState(true);
   const [chromeStack, setChromeStack] = useState(false);
-  const [chromeNarrow, setChromeNarrow] = useState(false);
+  const chromeStackRef = useRef(false);
   const [hoveredPath, setHoveredPath] = useState(null);
   const graphSearchRef = useRef(null);
   const marqueeRef = useRef(null);
@@ -619,27 +619,46 @@ export default function GraphView({
     const wrap = wrapRef.current;
     if (!wrap) return undefined;
 
+    let raf = 0;
+    const LANE_STACK_AT = 240;
+    const STACK_HYSTERESIS = 56;
+
     const syncChromeStack = () => {
       const left = wrap.querySelector(".graph-chrome");
+      const miniEl = wrap.querySelector(".gv-minimap");
       const bottomEl = wrap.querySelector(".gv-bottom-chrome");
       const wr = wrap.getBoundingClientRect();
       if (!left || wr.width < 40) return;
 
-      // Side-by-side footprint (stable; ignore current stack layout).
-      const leftW = 230;
-      const centerW = 340; // focus chip + legend in a row
-      const miniW = 220;
-      const narrow = wr.width < 248; // can't fit fixed 230px overlays without crushing
-      const stack = !narrow && leftW + centerW + miniW + 56 > wr.width;
+      const pad = 12;
+      const gap = 10;
+      const leftW = Math.ceil(left.getBoundingClientRect().width) || 230;
+      const miniW = miniEl ? Math.ceil(miniEl.getBoundingClientRect().width) : 220;
+      const middleW = wr.width - pad * 2 - leftW - miniW - gap * 2;
 
-      setChromeNarrow(narrow);
+      const stack = chromeStackRef.current
+        ? middleW < LANE_STACK_AT + STACK_HYSTERESIS
+        : middleW < LANE_STACK_AT;
+
+      if (stack === chromeStackRef.current) {
+        if (stack) {
+          const bottomPad = bottomEl
+            ? Math.round(bottomEl.getBoundingClientRect().height + 16)
+            : 48;
+          const miniH = 100 + 20;
+          wrap.style.setProperty("--gv-minimap-stack-bottom", `${bottomPad}px`);
+          wrap.style.setProperty("--gv-focus-stack-bottom", `${bottomPad + miniH + 8}px`);
+        }
+        return;
+      }
+
+      chromeStackRef.current = stack;
       setChromeStack(stack);
       if (stack) {
         const bottomPad = bottomEl
           ? Math.round(bottomEl.getBoundingClientRect().height + 16)
           : 48;
-        // Minimap sits on the bottom; focus/legend stack above it.
-        const miniH = 100 + 20; // height + padding
+        const miniH = 100 + 20;
         wrap.style.setProperty("--gv-minimap-stack-bottom", `${bottomPad}px`);
         wrap.style.setProperty("--gv-focus-stack-bottom", `${bottomPad + miniH + 8}px`);
         wrap.style.removeProperty("--gv-chrome-stack-bottom");
@@ -654,12 +673,22 @@ export default function GraphView({
       }
     };
 
-    syncChromeStack();
-    const ro = new ResizeObserver(() => syncChromeStack());
+    const scheduleSync = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(syncChromeStack);
+    };
+
+    scheduleSync();
+    const ro = new ResizeObserver(scheduleSync);
     ro.observe(wrap);
     const left = wrap.querySelector(".graph-chrome");
+    const miniEl = wrap.querySelector(".gv-minimap");
     if (left) ro.observe(left);
-    return () => ro.disconnect();
+    if (miniEl) ro.observe(miniEl);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [toolsExpanded, layoutOpen, focusPath, maxDepthBelow, displayNodes.length]);
 
   function pathsInMarquee(box) {
@@ -1440,7 +1469,7 @@ export default function GraphView({
 
   return (
     <div
-      className={`canvas-wrap${selectMode ? " is-selecting" : ""}${inStructuralMode ? " is-structural" : ""}${structuralLoading ? " is-structural-loading" : ""}${chromeStack ? " is-chrome-stack" : ""}${chromeNarrow ? " is-chrome-narrow" : ""}`}
+      className={`canvas-wrap${selectMode ? " is-selecting" : ""}${inStructuralMode ? " is-structural" : ""}${structuralLoading ? " is-structural-loading" : ""}${chromeStack ? " is-chrome-stack" : ""}`}
       ref={wrapRef}
     >
       {inStructuralMode ? (
@@ -2109,17 +2138,21 @@ export default function GraphView({
           <span>
             {structuralGraph
               ? `${structuralGraph.mode} · ${displayNodes.filter((n) => n.role !== "exit").length} nodes`
-              : `focus: ${focusPath || rootName} · ${
-                  displayNodes.filter((n) => n.kind !== "more" && n.role !== "exit").length
-                } nodes`}
+              : chromeStack
+                ? `${displayNodes.filter((n) => n.kind !== "more" && n.role !== "exit").length} nodes`
+                : `focus: ${focusPath || rootName} · ${
+                    displayNodes.filter((n) => n.kind !== "more" && n.role !== "exit").length
+                  } nodes`}
           </span>
-          <span className="gv-status-hint">
-            {hoveredPath != null
-              ? hoveredPath || rootName
-              : structuralGraph
-                ? "Origin restores starting focus · Here in files roots on selection"
-                : "Double-click folder to enter · file to open in workspace"}
-          </span>
+          {!chromeStack ? (
+            <span className="gv-status-hint">
+              {hoveredPath != null
+                ? hoveredPath || rootName
+                : structuralGraph
+                  ? "Origin restores starting focus · Here in files roots on selection"
+                  : "Double-click folder to enter · file to open in workspace"}
+            </span>
+          ) : null}
         </div>
       </div>
 

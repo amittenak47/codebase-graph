@@ -3533,6 +3533,8 @@ html[data-theme="light"] .settings-tip-text {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container-type: inline-size;
+  container-name: workspace-slot;
 }
 
 .workspace-slot > .file-pane {
@@ -3896,6 +3898,29 @@ button.linkish {
   display: flex;
   gap: 4px;
   flex-shrink: 0;
+}
+
+@container workspace-slot (max-width: 220px) {
+  .file-pane-actions {
+    display: none;
+  }
+
+  .file-pane-titlebar {
+    padding: 4px 6px;
+  }
+
+  .workspace-slot.is-empty .workspace-slot-hint,
+  .workspace-slot.is-empty .btn-row {
+    display: none;
+  }
+
+  .workspace-slot.is-empty {
+    padding: 12px 8px;
+  }
+
+  .workspace-slot.is-empty .workspace-slot-title {
+    font-size: 12px;
+  }
 }
 
 .file-pane-editor {
@@ -4872,6 +4897,18 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   gap: 8px;
 }
 
+.ai-error-banner {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--danger-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .ai-messages {
   flex: 1;
   overflow: auto;
@@ -4888,6 +4925,8 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   text-transform: uppercase;
   color: var(--muted);
   margin-bottom: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .ai-msg-role-btn {
@@ -4906,6 +4945,8 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .ai-msg-role-btn:hover {
@@ -4924,6 +4965,7 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -6110,6 +6152,8 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container-type: inline-size;
+  container-name: workspace-stage;
 }
 
 .cg-workspace-tools {
@@ -6118,6 +6162,14 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 90%, transparent);
+  flex-wrap: wrap;
+}
+
+/* Narrow workspace: drop toolbar / pane action labels so the editor can use the width. */
+@container workspace-stage (max-width: 520px) {
+  .cg-workspace-tools {
+    display: none;
+  }
 }
 
 .cg-palette-backdrop {
@@ -6746,18 +6798,35 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   transform: translateX(-50%);
   z-index: 6;
   display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
   pointer-events: none;
-  max-width: min(720px, calc(100% - 280px));
+  width: max-content;
+  max-width: calc(
+    100% - var(--gv-tools-w, 230px) - var(--gv-minimap-w, 220px) - 2 * var(--gv-chrome-pad, 12px) -
+      2 * var(--gv-chrome-gap, 10px)
+  );
+  min-width: 0;
 }
 
 .gv-top-center .gv-focus-chip {
   pointer-events: none;
-  max-width: min(360px, 42vw);
+  width: 100%;
+  max-width: none;
+  flex: 0 0 auto;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.gv-top-center .gv-legend {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  justify-content: center;
 }
 
 .gv-legend {
@@ -6852,10 +6921,9 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   gap: 6px;
 }
 
+/* Narrow pane: drop focus chip; keep legend only (or hide if empty). */
 .canvas-wrap.is-chrome-stack .gv-top-center .gv-focus-chip {
-  width: 100%;
-  max-width: 100%;
-  border-radius: 10px;
+  display: none;
 }
 
 .canvas-wrap.is-chrome-stack .gv-legend {
@@ -6887,12 +6955,6 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   width: 210px;
   height: 100px;
   z-index: 4;
-}
-
-/* Too narrow for fixed bottom chrome — hide it; tools tray stays fixed top-left. */
-.canvas-wrap.is-chrome-narrow .gv-top-center,
-.canvas-wrap.is-chrome-narrow .gv-minimap {
-  display: none;
 }
 
 .gv-bottom-chrome {

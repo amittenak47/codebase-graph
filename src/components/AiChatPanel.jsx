@@ -560,7 +560,11 @@ export default function AiChatPanel({
                 <p className="muted">Start a thread or pin a selection from Code.</p>
               </div>
             )}
-            {error && <p className="error-msg">{error}</p>}
+            {error ? (
+              <div className="ai-error-banner" role="alert">
+                {error}
+              </div>
+            ) : null}
             {active && (active.source === "cursor" || active.source === "langsmith") ? (
               <p className="ai-import-banner muted">
                 Imported {active.source === "cursor" ? "Cursor" : "LangSmith"} archive — Send forks a{" "}

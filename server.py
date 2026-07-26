@@ -180,6 +180,49 @@ def read_body(handler: BaseHTTPRequestHandler) -> bytes:
     return handler.rfile.read(length)
 
 
+def _format_llm_http_error(
+    code: int, detail: str, *, provider: str, model: str, url: str
+) -> str:
+    msg = detail
+    try:
+        parsed = json.loads(detail)
+        err = parsed.get("error")
+        if isinstance(err, dict):
+            msg = err.get("message") or msg
+        elif isinstance(err, str):
+            msg = err
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    text = str(msg or detail or "").strip()
+    lower = text.lower()
+
+    if code == 404:
+        # llama.cpp returns {"message":"File Not Found","type":"not_found_error"} for bad paths.
+        if "file not found" in lower or "not_found_error" in lower:
+            return (
+                f"LLM endpoint not found (HTTP 404) at {url}. "
+                "For llama.cpp / OpenAI-compatible servers use provider OpenAI and "
+                "base URL http://127.0.0.1:8080/v1 (or your host:port/v1). "
+                "Ollama uses provider Ollama and http://127.0.0.1:11434."
+            )
+        if provider == "ollama":
+            pull_name = model.split(":")[0] if model else "your-model"
+            return (
+                f"Ollama model not found: {model or '(none)'}. "
+                f"Pull it with: ollama pull {pull_name}"
+            )
+        return (
+            f"LLM endpoint not found (HTTP 404). "
+            f"Check Settings → AI base URL. Tried: {url}"
+        )
+
+    if code == 401:
+        return "LLM authentication failed (HTTP 401). Check your API key in Settings → AI."
+
+    return f"LLM HTTP {code}: {text or detail}"
+
+
 def proxy_llm_chat(payload: dict) -> dict:
     provider = (payload.get("provider") or "openai").strip().lower()
     base = (payload.get("baseUrl") or "").rstrip("/")
@@ -226,7 +269,15 @@ def proxy_llm_chat(payload: dict) -> dict:
                 raw = resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:800]
-            raise RuntimeError(f"LLM HTTP {exc.code}: {detail or exc.reason}") from exc
+            raise RuntimeError(
+                _format_llm_http_error(
+                    exc.code,
+                    detail or exc.reason,
+                    provider=provider,
+                    model=model,
+                    url=url,
+                )
+            ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"LLM unreachable: {exc.reason}") from exc
 

@@ -168,8 +168,12 @@ function TextBubble({ block, embedded = false }) {
           : "You";
   // Nested in an assistant turn: head is hidden — always show full markdown.
   const long = !embedded && isLongText(block.text);
-  const [open, setOpen] = useState(embedded || !long);
-  const showBody = embedded || open;
+  const collapsible = long;
+  const [open, setOpen] = useState(true);
+  const showBody = embedded || !collapsible || open;
+  const toggle = () => {
+    if (collapsible) setOpen((v) => !v);
+  };
 
   return (
     <div
@@ -180,15 +184,21 @@ function TextBubble({ block, embedded = false }) {
       {!embedded ? (
         <div className="ai-msg-head">
           <div className="ai-msg-head-left">
-            <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label={roleLabel} />
-            <button
-              type="button"
-              className="ai-msg-role ai-msg-role-btn"
-              onClick={() => setOpen((v) => !v)}
-              aria-expanded={open}
-            >
-              {roleLabel}
-            </button>
+            {collapsible ? (
+              <CollapseBtn open={open} onToggle={toggle} label={roleLabel} />
+            ) : null}
+            {collapsible ? (
+              <button
+                type="button"
+                className="ai-msg-role ai-msg-role-btn"
+                onClick={toggle}
+                aria-expanded={open}
+              >
+                {roleLabel}
+              </button>
+            ) : (
+              <span className="ai-msg-role">{roleLabel}</span>
+            )}
           </div>
           <div className="ai-msg-head-right">
             {block.at ? <span className="ai-msg-ts">{formatTs(block.at)}</span> : null}
