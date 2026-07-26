@@ -80,6 +80,8 @@ import snapshots_store
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 2_000_000
 MAX_MEDIA_BYTES = 25_000_000
+# Cursor imports make chats.json large; allow big JSON API bodies (chats PUT).
+MAX_JSON_BODY_BYTES = 64_000_000
 IMAGE_EXTS = {
     ".png",
     ".jpg",
@@ -171,12 +173,20 @@ def json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict) -
     handler.wfile.write(body)
 
 
-def read_body(handler: BaseHTTPRequestHandler) -> bytes:
+def read_body(handler: BaseHTTPRequestHandler, *, max_bytes: int | None = None) -> bytes:
     length = int(handler.headers.get("Content-Length") or 0)
     if length <= 0:
         return b""
-    if length > MAX_FILE_BYTES * 2:
-        raise ValueError("body too large")
+    limit = MAX_JSON_BODY_BYTES if max_bytes is None else max_bytes
+    if length > limit:
+        # Drain so the client still receives a clean HTTP error instead of a reset.
+        remaining = length
+        while remaining > 0:
+            chunk = handler.rfile.read(min(65_536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+        raise ValueError(f"body too large ({length} bytes; limit {limit})")
     return handler.rfile.read(length)
 
 
@@ -202,8 +212,7 @@ def _format_llm_http_error(
         if "file not found" in lower or "not_found_error" in lower:
             return (
                 f"LLM endpoint not found (HTTP 404) at {url}. "
-                "For llama.cpp / OpenAI-compatible servers use provider OpenAI and "
-                "base URL http://127.0.0.1:8080/v1 (or your host:port/v1). "
+                "For llama.cpp use Chat provider Local with base URL http://127.0.0.1:8080/v1. "
                 "Ollama uses provider Ollama and http://127.0.0.1:11434."
             )
         if provider == "ollama":
@@ -248,7 +257,7 @@ def proxy_llm_chat(payload: dict) -> dict:
             ).encode("utf-8")
             headers = {"Content-Type": "application/json"}
         else:
-            # OpenAI-compatible chat completions
+            # OpenAI-compatible chat completions (openai cloud + local llama.cpp, etc.)
             url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
             if base.endswith("/chat/completions"):
                 url = base
@@ -387,13 +396,10 @@ class Handler(BaseHTTPRequestHandler):
             return json_response(self, 200, snapshots_store.compare(a, b))
 
         if parsed.path == "/api/chats":
-            if CHATS_PATH.is_file():
-                try:
-                    chats = json.loads(CHATS_PATH.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    return json_response(self, 500, {"error": str(exc)})
-            else:
-                chats = {"byPath": {}}
+            try:
+                chats = notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+            except OSError as exc:
+                return json_response(self, 500, {"error": str(exc)})
             return json_response(self, 200, {"chats": chats})
 
         if parsed.path == "/api/chats/history":
@@ -878,14 +884,15 @@ class Handler(BaseHTTPRequestHandler):
                 return json_response(self, 500, {"error": str(exc)})
             if not rev:
                 return json_response(self, 404, {"error": "revision not found"})
-            chats = notes_store.load_chats_file(CHATS_PATH)
+            chats = notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
             chats = notes_store.restore_chat_revision_into(chats, rev)
             try:
                 revisions = notes_store.save_chats_with_history(
-                    CHATS_PATH, chats, db_path=NOTES_DB_PATH
+                    CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace"
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
+            chats = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
             return json_response(
                 self,
                 200,
@@ -928,13 +935,19 @@ class Handler(BaseHTTPRequestHandler):
             chats = payload.get("chats")
             if not isinstance(chats, dict):
                 return json_response(self, 400, {"error": "chats must be an object"})
+            mode = str(payload.get("mode") or "upsert-app").strip().lower()
             try:
                 revisions = notes_store.save_chats_with_history(
-                    CHATS_PATH, chats, db_path=NOTES_DB_PATH
+                    CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode=mode
                 )
+                saved = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
-            return json_response(self, 200, {"ok": True, "revisions": revisions})
+            return json_response(
+                self,
+                200,
+                {"ok": True, "revisions": revisions, "chats": saved, "storage": "sqlite"},
+            )
 
         if parsed.path == "/api/file":
             rel = payload.get("path")
@@ -1093,7 +1106,15 @@ def main() -> int:
     print(f"Repo root: {ROOT}")
     print(f"Notes: {NOTES_PATH}")
     print(f"SQLite: {NOTES_DB_PATH} (notes + chats)")
-    print(f"Chats: {CHATS_PATH}")
+    try:
+        mig = notes_store.migrate_chats_json_to_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+        print(
+            f"Chats: sqlite ({mig.get('threadCount', 0)} threads"
+            + (f", migrated {mig.get('migrated', 0)}" if mig.get("migrated") else "")
+            + ")"
+        )
+    except OSError as exc:
+        print(f"Chats: migrate failed ({exc}) — {CHATS_PATH}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

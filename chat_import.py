@@ -21,6 +21,10 @@ import notes_store
 
 TOOL_DIR = Path(__file__).resolve().parent
 CHATS_PATH = TOOL_DIR / "chats.json"
+
+
+def _load_chats_doc() -> dict:
+    return notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
 NOTES_DB_PATH = notes_store.NOTES_DB_PATH
 
 _TS_RE = re.compile(r"<timestamp>\s*(.*?)\s*</timestamp>", re.I | re.S)
@@ -415,7 +419,7 @@ def import_cursor(
         if len(files) >= limit:
             break
 
-    chats = notes_store.load_chats_file(CHATS_PATH)
+    chats = _load_chats_doc()
     path_key = path if isinstance(path, str) else ""
     threads = _ensure_path_threads(chats, path_key)
     known = _all_external_ids(chats)
@@ -472,7 +476,8 @@ def import_cursor(
         imported += 1
 
     chats["byPath"][path_key] = threads[:200]
-    notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH)
+    notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
+    chats = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
     return {
         "ok": True,
         "imported": imported,
@@ -508,7 +513,7 @@ def import_langsmith(
         return {"ok": False, "error": queried.get("error") or "LangSmith query failed"}
     runs = queried.get("runs") or []
 
-    chats = notes_store.load_chats_file(CHATS_PATH)
+    chats = _load_chats_doc()
     path_key = path if isinstance(path, str) else ""
     threads = _ensure_path_threads(chats, path_key)
     known = _all_external_ids(chats)
@@ -576,7 +581,8 @@ def import_langsmith(
         imported += 1
 
     chats["byPath"][path_key] = threads[:200]
-    notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH)
+    notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
+    chats = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
     return {
         "ok": True,
         "imported": imported,

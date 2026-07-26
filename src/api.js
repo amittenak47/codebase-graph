@@ -91,17 +91,34 @@ export async function fetchChats() {
   if (!r.ok) {
     const fallback = await fetch("/chats.json");
     if (!fallback.ok) return { byPath: {} };
-    return fallback.json();
+    const data = await fallback.json();
+    // Legacy file or sqlite stub — stub has empty byPath; prefer API.
+    if (data?.storage === "sqlite") return { byPath: {} };
+    return data;
   }
   const payload = await r.json();
   return payload.chats ?? payload;
 }
 
-export async function saveChats(chats) {
+/** Persist chats. Default mode upserts local/app threads only (keeps payloads small). */
+export async function saveChats(chats, { mode = "upsert-app" } = {}) {
+  let payloadChats = chats;
+  if (mode === "upsert-app" || mode === "upsert") {
+    const byPath = {};
+    const rootApps = [];
+    for (const [path, list] of Object.entries(chats?.byPath || {})) {
+      if (!Array.isArray(list)) continue;
+      const apps = list.filter((t) => t && (t.source || "app") === "app");
+      if (path === "") rootApps.push(...apps);
+      else if (apps.length) byPath[path] = apps;
+    }
+    byPath[""] = rootApps;
+    payloadChats = { byPath };
+  }
   const r = await fetch("/api/chats", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chats }),
+    body: JSON.stringify({ chats: payloadChats, mode }),
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Save chats failed (${r.status})`);

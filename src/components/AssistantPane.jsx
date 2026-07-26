@@ -21,6 +21,7 @@ export default function AssistantPane({
   onNotesChange,
   chats,
   onChatsChange,
+  onRefreshChats,
   pendingAiPin,
   onPendingPinConsumed,
   rootPath = "",
@@ -100,6 +101,7 @@ export default function AssistantPane({
             fileContent={contextKind === "file" ? fileContent : ""}
             chats={chats}
             onChatsChange={onChatsChange}
+            onRefreshChats={onRefreshChats}
             pendingPin={pendingAiPin}
             onPendingPinConsumed={onPendingPinConsumed}
             rootPath={rootPath}

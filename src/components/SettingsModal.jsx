@@ -749,7 +749,7 @@ export default function SettingsModal({
               </legend>
 
               <SectionHead
-                tip="OpenAI = any /v1/chat/completions host (OpenAI, Azure, Groq, etc.). Ollama = local server at :11434. Switching provider resets Base URL and model presets; your API key is kept."
+                tip="OpenAI = cloud /v1 hosts that need an API key. Local = llama.cpp and other OpenAI-compatible servers with no key (default :8080/v1). Ollama = local server at :11434. Switching provider resets Base URL and model presets; your API key is kept when switching back to OpenAI."
                 desc="Used for AI chat Send and as the default Document generator unless overridden."
               >
                 Chat provider
@@ -764,6 +764,13 @@ export default function SettingsModal({
                 </button>
                 <button
                   type="button"
+                  className={`btn${form.provider === "local" ? " btn-primary" : " btn-secondary"}`}
+                  onClick={() => setProvider("local")}
+                >
+                  Local
+                </button>
+                <button
+                  type="button"
                   className={`btn${form.provider === "ollama" ? " btn-primary" : " btn-secondary"}`}
                   onClick={() => setProvider("ollama")}
                 >
@@ -773,7 +780,7 @@ export default function SettingsModal({
 
               <label className="field">
                 <span>
-                  <Tip text={"Chat API root URL.\nOpenAI: https://api.openai.com/v1\nOllama: http://127.0.0.1:11434 (server adds /api/chat or /v1 as needed)."}>
+                  <Tip text={"Chat API root URL.\nOpenAI: https://api.openai.com/v1\nLocal (llama.cpp): http://127.0.0.1:8080/v1\nOllama: http://127.0.0.1:11434"}>
                     Base URL
                   </Tip>
                 </span>
@@ -781,7 +788,11 @@ export default function SettingsModal({
                   value={form.baseUrl}
                   onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
                   placeholder={
-                    form.provider === "ollama" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1"
+                    form.provider === "ollama"
+                      ? "http://127.0.0.1:11434"
+                      : form.provider === "local"
+                        ? "http://127.0.0.1:8080/v1"
+                        : "https://api.openai.com/v1"
                   }
                   autoComplete="off"
                 />
@@ -793,10 +804,10 @@ export default function SettingsModal({
                 onChange={(model) => setForm({ ...form, model })}
               />
 
-              {form.provider !== "ollama" && (
+              {form.provider === "openai" && (
                 <label className="field">
                   <span>
-                    <Tip text={"Kept only in this browser (localStorage).\nThe local Python server sends it to your Base URL when you chat.\nIt is never uploaded to a codebase-graph cloud."}>
+                    <Tip text={"Kept only in this browser (localStorage).\nThe local Python server sends it to your Base URL when you chat.\nIt is never uploaded to a codebase-graph cloud.\nNot required for Local or Ollama."}>
                       API key
                     </Tip>
                   </span>
@@ -873,7 +884,7 @@ export default function SettingsModal({
                 </span>
               </label>
               <ModelPicker
-                provider={form.provider === "ollama" ? "ollama" : "openai"}
+                provider={form.provider === "ollama" ? "ollama" : form.provider === "local" ? "local" : "openai"}
                 value={backends?.document?.guardian_model || ""}
                 onChange={(model) => patchBackend("document", { guardian_model: model })}
                 label="Gate model"

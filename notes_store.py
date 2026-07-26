@@ -1,10 +1,10 @@
-"""SQLite-backed local store for notes + AI chat revisions.
+"""SQLite-backed local store for notes + AI chats.
 
-Current HEAD stays in notes.json / chats.json. Every PUT diffs against the
-previous HEAD and appends revision rows into notes.db (shared SQLite file).
+Notes HEAD stays in notes.json; note revisions append to notes.db.
 
-Future: LangChain / Cursor chat integration can store tool calls and reasoning
-traces inside each chat thread payload (and optionally the trace_json column).
+Chat HEAD lives in the chat_threads table (notes.db). chat_revisions keeps
+history. chats.json is only a tiny pointer after migration so Cursor imports
+and local threads no longer rewrite a multi‑MB JSON blob on every save.
 """
 
 from __future__ import annotations
@@ -19,6 +19,10 @@ TOOL_DIR = Path(__file__).resolve().parent
 # Shared local SQLite store (notes + chats). Kept as notes.db for compatibility.
 NOTES_DB_PATH = TOOL_DIR / "notes.db"
 APP_DB_PATH = NOTES_DB_PATH
+CHATS_STUB = {
+    "storage": "sqlite",
+    "byPath": {},
+}
 
 
 def _utc_now() -> str:
@@ -67,6 +71,26 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
         ON chat_revisions(path_key, thread_id, id DESC)
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_threads (
+          path_key TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          source TEXT,
+          title TEXT,
+          updated_at TEXT,
+          message_count INTEGER DEFAULT 0,
+          payload TEXT NOT NULL,
+          PRIMARY KEY (path_key, thread_id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_threads_updated ON chat_threads(updated_at DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_threads_source ON chat_threads(source)"
+    )
     return conn
 
 
@@ -93,6 +117,7 @@ def load_notes_file(notes_path: Path) -> dict[str, Any]:
 
 
 def load_chats_file(chats_path: Path) -> dict[str, Any]:
+    """Read a chats.json document (legacy full dump or sqlite stub)."""
     if not chats_path.is_file():
         return {"byPath": {}}
     try:
@@ -101,12 +126,288 @@ def load_chats_file(chats_path: Path) -> dict[str, Any]:
         return {"byPath": {}}
     if not isinstance(data, dict):
         return {"byPath": {}}
+    if data.get("storage") == "sqlite":
+        return {"byPath": {}, "storage": "sqlite"}
     if "byPath" not in data or not isinstance(data.get("byPath"), dict):
         data = {
             **data,
             "byPath": data.get("byPath") if isinstance(data.get("byPath"), dict) else {},
         }
     return data
+
+
+def _thread_meta(thread: dict[str, Any]) -> tuple[str, str, str, int]:
+    source = thread.get("source")
+    if not isinstance(source, str) or not source:
+        source = "app"
+    title = thread.get("title") if isinstance(thread.get("title"), str) else ""
+    updated = thread.get("updatedAt") or thread.get("createdAt") or ""
+    if not isinstance(updated, str):
+        updated = ""
+    messages = thread.get("messages") if isinstance(thread.get("messages"), list) else []
+    return source, title, updated, len(messages)
+
+
+def _write_chats_stub(chats_path: Path, *, thread_count: int) -> None:
+    stub = {
+        **CHATS_STUB,
+        "migratedAt": _utc_now(),
+        "threadCount": thread_count,
+    }
+    chats_path.write_text(json.dumps(stub, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def chat_thread_count(*, db_path: Path | None = None) -> int:
+    with connect(db_path) as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM chat_threads").fetchone()
+    return int(row["n"] if row else 0)
+
+
+def load_chats_from_db(*, db_path: Path | None = None) -> dict[str, Any]:
+    """Build the chats document from chat_threads HEAD rows."""
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT path_key, payload
+            FROM chat_threads
+            ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
+            """
+        ).fetchall()
+    for row in rows:
+        path_key = row["path_key"] if isinstance(row["path_key"], str) else ""
+        try:
+            thread = json.loads(row["payload"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(thread, dict) or not thread.get("id"):
+            continue
+        by_path.setdefault(path_key, []).append(thread)
+    return {"byPath": by_path, "storage": "sqlite"}
+
+
+def migrate_chats_json_to_db(
+    chats_path: Path, *, db_path: Path | None = None, force: bool = False
+) -> dict[str, Any]:
+    """One-time import of a legacy full chats.json into chat_threads."""
+    with connect(db_path) as conn:
+        existing = conn.execute("SELECT COUNT(*) AS n FROM chat_threads").fetchone()
+        n = int(existing["n"] if existing else 0)
+        if n > 0 and not force:
+            if chats_path.is_file():
+                try:
+                    raw = json.loads(chats_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and raw.get("storage") != "sqlite":
+                        _write_chats_stub(chats_path, thread_count=n)
+                except (OSError, json.JSONDecodeError):
+                    pass
+            return {"migrated": 0, "skipped": True, "threadCount": n}
+
+    if not chats_path.is_file():
+        _write_chats_stub(chats_path, thread_count=0)
+        return {"migrated": 0, "skipped": False, "threadCount": 0}
+
+    try:
+        raw = json.loads(chats_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {}
+    if isinstance(raw, dict) and raw.get("storage") == "sqlite":
+        return {"migrated": 0, "skipped": True, "threadCount": chat_thread_count(db_path=db_path)}
+
+    data = load_chats_file(chats_path) if not isinstance(raw, dict) else raw
+    if not isinstance(data, dict):
+        data = {"byPath": {}}
+    by_path = data.get("byPath") if isinstance(data.get("byPath"), dict) else {}
+
+    # Archive bulky legacy dump before writing the stub.
+    try:
+        size = chats_path.stat().st_size
+        if size > 100_000:
+            bak = chats_path.with_name(chats_path.name + ".bak")
+            if bak.exists():
+                bak.unlink()
+            chats_path.replace(bak)
+    except OSError:
+        pass
+
+    written = replace_chats_document({"byPath": by_path}, db_path=db_path, chats_path=chats_path)
+    return {
+        "migrated": written,
+        "skipped": False,
+        "threadCount": chat_thread_count(db_path=db_path),
+    }
+
+
+def ensure_chats_db(chats_path: Path, *, db_path: Path | None = None) -> dict[str, Any]:
+    """Ensure DB HEAD exists (migrate legacy JSON if needed) and return chats."""
+    migrate_chats_json_to_db(chats_path, db_path=db_path)
+    return load_chats_from_db(db_path=db_path)
+
+
+def _upsert_thread_row(
+    conn: sqlite3.Connection, path_key: str, thread: dict[str, Any]
+) -> None:
+    tid = thread.get("id")
+    if not isinstance(tid, str) or not tid:
+        return
+    source, title, updated, message_count = _thread_meta(thread)
+    payload = json.dumps(thread, ensure_ascii=False)
+    conn.execute(
+        """
+        INSERT INTO chat_threads
+          (path_key, thread_id, source, title, updated_at, message_count, payload)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(path_key, thread_id) DO UPDATE SET
+          source = excluded.source,
+          title = excluded.title,
+          updated_at = excluded.updated_at,
+          message_count = excluded.message_count,
+          payload = excluded.payload
+        """,
+        (path_key, tid, source, title, updated, message_count, payload),
+    )
+
+
+def replace_chats_document(
+    chats: dict[str, Any],
+    *,
+    db_path: Path | None = None,
+    chats_path: Path | None = None,
+) -> int:
+    """Replace all chat_threads with the given document; append revisions."""
+    if not isinstance(chats, dict):
+        chats = {"byPath": {}}
+    if "byPath" not in chats or not isinstance(chats.get("byPath"), dict):
+        chats = {
+            "byPath": chats.get("byPath") if isinstance(chats.get("byPath"), dict) else {}
+        }
+    prev = load_chats_from_db(db_path=db_path)
+    written = record_chat_diff(prev, chats, db_path=db_path)
+    with connect(db_path) as conn:
+        conn.execute("DELETE FROM chat_threads")
+        for path, threads in (chats.get("byPath") or {}).items():
+            if not isinstance(threads, list):
+                continue
+            path_key = path if isinstance(path, str) else str(path)
+            for thread in threads:
+                if isinstance(thread, dict):
+                    _upsert_thread_row(conn, path_key, thread)
+        conn.commit()
+        count = conn.execute("SELECT COUNT(*) AS n FROM chat_threads").fetchone()["n"]
+    if chats_path is not None:
+        _write_chats_stub(chats_path, thread_count=int(count))
+    return written
+
+
+def upsert_app_chats_document(
+    chats: dict[str, Any],
+    *,
+    db_path: Path | None = None,
+    chats_path: Path | None = None,
+) -> int:
+    """Upsert app/local threads from payload; leave cursor/langsmith rows alone.
+
+    For each path present in the payload, app-sourced threads missing from that
+    path list are deleted (so local deletes sync). Non-app threads in the
+    payload are upserted as well (imports).
+    """
+    if not isinstance(chats, dict):
+        chats = {"byPath": {}}
+    by_path = chats.get("byPath") if isinstance(chats.get("byPath"), dict) else {}
+    prev = load_chats_from_db(db_path=db_path)
+
+    next_doc = {"byPath": {k: list(v) for k, v in (prev.get("byPath") or {}).items() if isinstance(v, list)}}
+
+    for path, threads in by_path.items():
+        if not isinstance(threads, list):
+            continue
+        path_key = path if isinstance(path, str) else str(path)
+        incoming = [t for t in threads if isinstance(t, dict) and isinstance(t.get("id"), str)]
+        incoming_ids = {t["id"] for t in incoming}
+        existing = list(next_doc["byPath"].get(path_key) or [])
+        kept: list[dict[str, Any]] = []
+        for t in existing:
+            if not isinstance(t, dict) or not isinstance(t.get("id"), str):
+                continue
+            src = (t.get("source") or "app").lower()
+            if src == "app" and t["id"] not in incoming_ids:
+                continue  # deleted local thread
+            if t["id"] in incoming_ids:
+                continue  # replaced below
+            kept.append(t)
+        # Prefer incoming order for upserted ids
+        by_id = {t["id"]: t for t in kept}
+        for t in incoming:
+            by_id[t["id"]] = {**t, "source": t.get("source") or "app"}
+        next_doc["byPath"][path_key] = list(by_id.values())
+
+    written = record_chat_diff(prev, next_doc, db_path=db_path)
+
+    with connect(db_path) as conn:
+        # Apply path-scoped app deletions + upserts without wiping cursor threads.
+        for path, threads in by_path.items():
+            path_key = path if isinstance(path, str) else str(path)
+            incoming = [t for t in (threads or []) if isinstance(t, dict) and isinstance(t.get("id"), str)]
+            incoming_ids = {t["id"] for t in incoming}
+            rows = conn.execute(
+                "SELECT thread_id, source FROM chat_threads WHERE path_key = ?",
+                (path_key,),
+            ).fetchall()
+            for row in rows:
+                src = (row["source"] or "app").lower()
+                if src == "app" and row["thread_id"] not in incoming_ids:
+                    conn.execute(
+                        "DELETE FROM chat_threads WHERE path_key = ? AND thread_id = ?",
+                        (path_key, row["thread_id"]),
+                    )
+            for thread in incoming:
+                _upsert_thread_row(conn, path_key, {**thread, "source": thread.get("source") or "app"})
+        conn.commit()
+        count = conn.execute("SELECT COUNT(*) AS n FROM chat_threads").fetchone()["n"]
+
+    if chats_path is not None:
+        _write_chats_stub(chats_path, thread_count=int(count))
+    return written
+
+
+def save_chats_with_history(
+    chats_path: Path,
+    chats: dict[str, Any],
+    *,
+    db_path: Path | None = None,
+    mode: str = "replace",
+) -> int:
+    """Persist chats to SQLite HEAD (+ revisions). chats.json becomes a tiny stub."""
+    ensure_chats_db(chats_path, db_path=db_path)
+    mode_l = (mode or "replace").strip().lower()
+    if mode_l in ("upsert", "upsert-app", "app"):
+        return upsert_app_chats_document(chats, db_path=db_path, chats_path=chats_path)
+    return replace_chats_document(chats, db_path=db_path, chats_path=chats_path)
+
+
+def restore_chat_revision_into(
+    chats: dict[str, Any],
+    rev: dict[str, Any],
+) -> dict[str, Any]:
+    """Apply a chat revision snapshot into a chats document (upsert thread)."""
+    path_key = rev.get("path") if isinstance(rev.get("path"), str) else ""
+    thread = rev.get("thread") if isinstance(rev.get("thread"), dict) else {}
+    thread_id = thread.get("id") or rev.get("threadId")
+    if not isinstance(thread_id, str) or not thread_id:
+        return chats
+    thread = {**thread, "id": thread_id}
+    by_path = {**(chats.get("byPath") if isinstance(chats.get("byPath"), dict) else {})}
+    existing = list(by_path.get(path_key) or [])
+    idx = next(
+        (i for i, t in enumerate(existing) if isinstance(t, dict) and t.get("id") == thread_id),
+        -1,
+    )
+    if idx >= 0:
+        existing[idx] = thread
+    else:
+        existing.insert(0, thread)
+    by_path[path_key] = existing
+    return {**chats, "byPath": by_path, "storage": "sqlite"}
 
 
 def record_diff(
@@ -394,44 +695,3 @@ def get_chat_revision(revision_id: int, *, db_path: Path | None = None) -> dict[
         "messageCount": row["message_count"] or 0,
         "thread": payload if isinstance(payload, dict) else {"id": row["thread_id"], "messages": []},
     }
-
-
-def save_chats_with_history(
-    chats_path: Path, chats: dict[str, Any], *, db_path: Path | None = None
-) -> int:
-    """Diff + write chats.json. Returns revision rows appended."""
-    if not isinstance(chats, dict):
-        chats = {"byPath": {}}
-    if "byPath" not in chats or not isinstance(chats.get("byPath"), dict):
-        chats = {
-            "byPath": chats.get("byPath") if isinstance(chats.get("byPath"), dict) else {}
-        }
-    prev = load_chats_file(chats_path)
-    written = record_chat_diff(prev, chats, db_path=db_path)
-    chats_path.write_text(json.dumps(chats, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return written
-
-
-def restore_chat_revision_into(
-    chats: dict[str, Any],
-    rev: dict[str, Any],
-) -> dict[str, Any]:
-    """Apply a chat revision snapshot into a chats document (upsert thread)."""
-    path_key = rev.get("path") if isinstance(rev.get("path"), str) else ""
-    thread = rev.get("thread") if isinstance(rev.get("thread"), dict) else {}
-    thread_id = thread.get("id") or rev.get("threadId")
-    if not isinstance(thread_id, str) or not thread_id:
-        return chats
-    thread = {**thread, "id": thread_id}
-    by_path = {**(chats.get("byPath") if isinstance(chats.get("byPath"), dict) else {})}
-    existing = list(by_path.get(path_key) or [])
-    idx = next(
-        (i for i, t in enumerate(existing) if isinstance(t, dict) and t.get("id") == thread_id),
-        -1,
-    )
-    if idx >= 0:
-        existing[idx] = thread
-    else:
-        existing.insert(0, thread)
-    by_path[path_key] = existing
-    return {**chats, "byPath": by_path}

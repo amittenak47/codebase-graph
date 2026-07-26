@@ -15,13 +15,14 @@ import {
   threadTimestamp,
 } from "../chatFormat";
 import {
+  appThreadHomePath,
   deleteThread,
   homePathForThread,
   newThread,
   upsertThread,
   visibleThreads,
 } from "../chats";
-import { loadLlmSettings } from "../llmSettings";
+import { loadLlmSettings, providerNeedsApiKey } from "../llmSettings";
 import { loadUiSettings } from "../uiSettings";
 import ChatMessageList from "./ChatMessageList";
 
@@ -67,6 +68,7 @@ export default function AiChatPanel({
   fileContent,
   chats,
   onChatsChange,
+  onRefreshChats,
   pendingPin,
   onPendingPinConsumed,
   rootPath = "",
@@ -101,6 +103,7 @@ export default function AiChatPanel({
   const [history, setHistory] = useState([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const pinHandled = useRef(null);
 
   useEffect(() => {
@@ -155,6 +158,7 @@ export default function AiChatPanel({
     ].join("\n");
     const nextThread = {
       ...thread,
+      source: "app",
       messages: [
         ...thread.messages,
         { role: "user", content: pinBlock, pinned: true, at: new Date().toISOString() },
@@ -162,24 +166,42 @@ export default function AiChatPanel({
       updatedAt: new Date().toISOString(),
       title: thread.messages.length ? thread.title : `Pin L${pendingPin.startLine}–${pendingPin.endLine}`,
     };
-    const next = upsertThread(chats, pathKey, nextThread);
+    const home = homePathForThread(thread, appThreadHomePath()) || appThreadHomePath();
+    const next = upsertThread(chats, (thread.source || "app") === "app" ? appThreadHomePath() : home, nextThread);
     onChatsChange(next);
     setActiveId(nextThread.id);
+    setSourceFilter("all");
     onPendingPinConsumed?.();
   }, [pendingPin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const active = threads.find((t) => t.id === activeId) || null;
   const activeHome = homePathForThread(active, pathKey);
 
-  async function persist(nextChats) {
-    await onChatsChange(nextChats);
-    if (historyOpen) loadHistory();
+  async function persist(nextChats, { required = false } = {}) {
+    try {
+      await onChatsChange(nextChats);
+      if (historyOpen) loadHistory();
+      return true;
+    } catch (err) {
+      const msg = err.message || String(err) || "Failed to save chats";
+      if (required) {
+        setError(msg);
+        throw err;
+      }
+      setError(
+        /failed to fetch/i.test(msg)
+          ? "Could not save chats to disk (server unreachable or body too large). Reply may still work — restart python server.py if this persists."
+          : `Could not save chats: ${msg}`
+      );
+      return false;
+    }
   }
 
   function handleNewThread() {
     const t = newThread("New thread");
-    persist(upsertThread(chats, pathKey, t));
+    persist(upsertThread(chats, appThreadHomePath(), t));
     setActiveId(t.id);
+    setSourceFilter("all");
     setError("");
   }
 
@@ -285,17 +307,20 @@ export default function AiChatPanel({
     e?.preventDefault();
     const text = draft.trim();
     if (!text || busy) return;
+    setDraft("");
 
     let thread = active;
     let home = activeHome;
+    let migrateFrom = null;
     const importedReadonly = thread && (thread.source === "cursor" || thread.source === "langsmith");
 
     if (!thread) {
       thread = newThread(text.slice(0, 42));
-      home = pathKey;
+      home = appThreadHomePath();
       setActiveId(thread.id);
+      setSourceFilter("all");
     } else if (importedReadonly) {
-      // Cursor/LangSmith imports are archives — fork a local continuation.
+      // Cursor/LangSmith imports are archives — fork a new LOCAL thread.
       const fork = newThread(
         `Continue · ${(threadDisplayTitle(thread) || "thread").slice(0, 36)}`
       );
@@ -303,8 +328,16 @@ export default function AiChatPanel({
       fork.parentExternalId = thread.externalId || thread.id;
       fork.parentSource = thread.source;
       thread = fork;
-      home = pathKey;
+      home = appThreadHomePath();
       setActiveId(fork.id);
+      setSourceFilter("all");
+    } else {
+      home = homePathForThread(thread, appThreadHomePath());
+      // Migrate older local threads that were saved under a file path up to root.
+      if ((thread.source || "app") === "app" && home !== appThreadHomePath()) {
+        migrateFrom = home;
+        home = appThreadHomePath();
+      }
     }
 
     const userMsg = { role: "user", content: text, at: new Date().toISOString() };
@@ -316,8 +349,11 @@ export default function AiChatPanel({
       updatedAt: new Date().toISOString(),
     };
     let nextChats = upsertThread(chats, home, withUser);
+    if (migrateFrom != null) {
+      nextChats = deleteThread(nextChats, migrateFrom, thread.id);
+    }
+    // Keep UI responsive even if the large chats.json PUT fails.
     await persist(nextChats);
-    setDraft("");
     setBusy(true);
     setError("");
 
@@ -349,8 +385,8 @@ export default function AiChatPanel({
       };
 
       const cfg = loadLlmSettings();
-      if (cfg.provider !== "ollama" && !cfg.apiKey) {
-        throw new Error("Add an API key in Settings (top bar gear).");
+      if (providerNeedsApiKey(cfg.provider) && !cfg.apiKey) {
+        throw new Error("Add an API key in Settings (top bar gear), or switch Chat provider to Local / Ollama.");
       }
       const result = await chatCompletion({
         provider: cfg.provider,
@@ -371,14 +407,34 @@ export default function AiChatPanel({
         ...(result.trace ? { trace: result.trace } : {}),
       };
       nextChats = upsertThread(nextChats, home, withAssistant);
-      await persist(nextChats);
+      const saved = await persist(nextChats);
       if (result.trace_error) {
         setError(`Saved reply; LangSmith trace: ${result.trace_error}`);
+      } else if (!saved) {
+        /* persist already set a disk-save warning */
       }
     } catch (err) {
-      setError(err.message || String(err));
+      const msg = err.message || String(err);
+      setError(
+        /failed to fetch/i.test(msg)
+          ? "Could not reach the app server (python server.py). The LLM may still be running — check that the proxy on :8765 is up."
+          : msg
+      );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleRefreshThreads() {
+    if (!onRefreshChats || refreshing) return;
+    setRefreshing(true);
+    setError("");
+    try {
+      await onRefreshChats();
+    } catch (err) {
+      setError(err.message || String(err) || "Failed to refresh threads");
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -487,20 +543,31 @@ export default function AiChatPanel({
             );
           })}
         </ul>
-        <div className="ai-history">
+        <div className="ai-sidebar-footer">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm ai-refresh-threads-btn"
+            onClick={handleRefreshThreads}
+            disabled={refreshing || !onRefreshChats}
+            title="Reload threads from the database"
+          >
+            {refreshing ? "Refreshing…" : "Refresh threads"}
+          </button>
+          <div className="ai-history">
           <button
             type="button"
             className="btn btn-ghost btn-sm ai-history-toggle"
             onClick={() => setHistoryOpen((v) => !v)}
             disabled={!activeId}
-            title="Thread revisions stored in notes.db"
+            title="Saved versions of this thread in notes.db (undo a bad edit or restore a prior snapshot)"
           >
-            {historyOpen ? "Hide history" : "History"}
+            {historyOpen ? "Hide revisions" : "Revisions"}
           </button>
           {historyOpen ? (
             <div className="ai-history-panel">
               <p className="muted ai-history-hint">
-                Snapshots in SQLite · traces stored when present on the thread
+                Automatic snapshots each time this thread is saved. Restore replaces the
+                current messages with that snapshot.
               </p>
               {historyLoading ? <p className="muted">Loading…</p> : null}
               {!historyLoading && !history.length ? (
@@ -531,6 +598,7 @@ export default function AiChatPanel({
             </div>
           ) : null}
         </div>
+        </div>
       </div>
 
       <div className="ai-main">
@@ -554,10 +622,25 @@ export default function AiChatPanel({
                 messages={active.messages || []}
                 trace={active.trace}
                 TraceBlock={TraceBlock}
+                thinking={busy}
               />
             ) : (
               <div className="ai-messages">
-                <p className="muted">Start a thread or pin a selection from Code.</p>
+                {busy ? (
+                  <div className="ai-turn is-assistant is-thinking" role="status" aria-live="polite">
+                    <div className="ai-turn-head">
+                      <div className="ai-msg-head-left">
+                        <span className="ai-msg-role">Assistant</span>
+                      </div>
+                    </div>
+                    <div className="ai-thinking-body">
+                      <span className="ai-thinking-spinner" aria-hidden="true" />
+                      <span>Thinking…</span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="muted">Start a thread or pin a selection from Code.</p>
+                )}
               </div>
             )}
             {error ? (
@@ -567,8 +650,9 @@ export default function AiChatPanel({
             ) : null}
             {active && (active.source === "cursor" || active.source === "langsmith") ? (
               <p className="ai-import-banner muted">
-                Imported {active.source === "cursor" ? "Cursor" : "LangSmith"} archive — Send forks a{" "}
-                <strong>local</strong> thread with your configured LLM (does not resume the original agent).
+                Imported {active.source === "cursor" ? "Cursor" : "LangSmith"} archive —{" "}
+                <strong>Continue locally</strong> creates a new LOCAL thread with your LLM
+                (the archive stays unchanged).
               </p>
             ) : null}
             <form className="ai-composer" onSubmit={handleSend}>
@@ -583,7 +667,6 @@ export default function AiChatPanel({
                       ? "Ask about the repository…"
                       : "Ask about this file…"
                 }
-                disabled={busy}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSend(e);
                 }}
@@ -608,11 +691,9 @@ export default function AiChatPanel({
                   Retrieve
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={busy || !draft.trim()}>
-                  {busy
-                    ? "Thinking…"
-                    : active?.source === "cursor" || active?.source === "langsmith"
-                      ? "Continue locally"
-                      : "Send"}
+                  {active?.source === "cursor" || active?.source === "langsmith"
+                    ? "Continue locally"
+                    : "Send"}
                 </button>
               </div>
             </form>

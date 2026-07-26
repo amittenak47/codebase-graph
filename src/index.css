@@ -4765,7 +4765,19 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
 .ai-history {
   padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+.ai-sidebar-footer {
   margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-refresh-threads-btn {
+  width: 100%;
 }
 
 .ai-history-toggle {
@@ -5036,12 +5048,18 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
 
 .ai-msg-preview {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  word-break: break-word;
+}
+
+.ai-msg-preview.muted {
+  color: var(--muted);
 }
 
 .ai-msg.is-collapsed .ai-msg-head,
@@ -5406,6 +5424,30 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.ai-thinking-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.ai-turn.is-thinking {
+  border-style: dashed;
+}
+
+.ai-thinking-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: structural-spin 0.75s linear infinite;
+  flex: 0 0 auto;
 }
 
 @media (max-width: 900px) {

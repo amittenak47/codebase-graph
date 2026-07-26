@@ -306,7 +306,7 @@ def phase4() -> None:
         p.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
         res = chat_import.import_cursor(transcripts_dir=td, limit=5, path="", root=None)
         print(f"Cursor import: ok={res.get('ok')} imported={res.get('imported')} skipped={res.get('skipped')} path={res.get('path')!r}")
-        chats = notes_store.load_chats_file(ROOT / "chats.json")
+        chats = notes_store.load_chats_from_db()
         threads = (chats.get("byPath") or {}).get("") or []
         if threads:
             t = threads[0]

@@ -18,7 +18,7 @@ import CommandPalette from "./components/CommandPalette";
 import FileWorkspace from "./components/FileWorkspace";
 import SettingsModal from "./components/SettingsModal";
 import { loadBookmarks, saveBookmarks } from "./bookmarks";
-import { emptyChats } from "./chats";
+import { emptyChats, normalizeChatsDocument, backupAppThreads } from "./chats";
 import { loadUiSettings, saveUiSettings } from "./uiSettings";
 import { buildStructuralGraph, toRelPath } from "./structuralGraph";
 import { useCrgJob } from "./useCrgJob";
@@ -185,7 +185,7 @@ export default function App() {
         setStats(data.stats);
         setGeneratedAt(data.generated_at || "");
         setNotes(n);
-        setChats(c?.byPath ? c : emptyChats());
+        setChats(normalizeChatsDocument(c?.byPath ? c : emptyChats()));
         document.title = `${data.root_name || "Repo"} · Codebase Graph`;
         const key = data.root_name || data.tree?.name || "repo";
         setBookmarks(loadBookmarks(key));
@@ -203,12 +203,23 @@ export default function App() {
   }, [inspectorWidth]);
 
   const persistChats = useCallback(async (next) => {
-    setChats(next);
+    const normalized = normalizeChatsDocument(next);
+    setChats(normalized);
+    backupAppThreads(normalized);
     try {
-      await saveChats(next);
+      await saveChats(normalized);
     } catch (err) {
       console.error("Failed to save chats", err);
+      throw err;
     }
+  }, []);
+
+  const refreshChats = useCallback(async () => {
+    const c = await fetchChats();
+    const normalized = normalizeChatsDocument(c?.byPath ? c : emptyChats());
+    setChats(normalized);
+    backupAppThreads(normalized);
+    return normalized;
   }, []);
 
   useEffect(() => {
@@ -1204,6 +1215,7 @@ export default function App() {
                 onNotesChange: setNotes,
                 chats,
                 onChatsChange: persistChats,
+                onRefreshChats: refreshChats,
                 onSubTabChange: setAssistantSubTab,
                 rootPath,
               }}
@@ -1221,6 +1233,7 @@ export default function App() {
           onNotesChange={setNotes}
           chats={chats}
           onChatsChange={persistChats}
+          onRefreshChats={refreshChats}
           hidden={hidden}
           onHide={onHide}
           onUnhide={onUnhide}
@@ -1275,7 +1288,7 @@ export default function App() {
         documentJob={documentJob}
         focusPath={focusPath}
         onNotesChange={setNotes}
-        onChatsChange={setChats}
+        onChatsChange={persistChats}
         onSaved={({ ui }) => {
           if (ui) setUiSettings(ui);
         }}

@@ -2,6 +2,106 @@ export function emptyChats() {
   return { byPath: {} };
 }
 
+const LOCAL_BACKUP_KEY = "codebase-graph-local-chats-v1";
+
+/** Persist app/local threads in localStorage so a failed chats.json PUT cannot wipe them on refresh. */
+export function backupAppThreads(chats) {
+  try {
+    const byPath = chats?.byPath || {};
+    const out = {};
+    for (const [path, list] of Object.entries(byPath)) {
+      if (!Array.isArray(list)) continue;
+      const apps = list.filter((t) => t && (t.source || "app") === "app");
+      if (apps.length) out[path] = apps;
+    }
+    localStorage.setItem(
+      LOCAL_BACKUP_KEY,
+      JSON.stringify({ byPath: out, savedAt: new Date().toISOString() })
+    );
+  } catch {
+    /* quota / private mode */
+  }
+}
+
+/** Merge localStorage app-thread backup into a chats document (newer updatedAt wins). */
+export function mergeAppThreadBackup(chats) {
+  const base = chats?.byPath ? chats : emptyChats();
+  let backup;
+  try {
+    const raw = localStorage.getItem(LOCAL_BACKUP_KEY);
+    if (!raw) return base;
+    backup = JSON.parse(raw);
+  } catch {
+    return base;
+  }
+  const bak = backup?.byPath;
+  if (!bak || typeof bak !== "object") return base;
+
+  const byPath = { ...(base.byPath || {}) };
+  for (const [path, list] of Object.entries(bak)) {
+    if (!Array.isArray(list) || !list.length) continue;
+    const existing = Array.isArray(byPath[path]) ? [...byPath[path]] : [];
+    const byId = new Map(
+      existing.filter((t) => t?.id).map((t) => [t.id, { ...t, source: t.source || "app" }])
+    );
+    for (const t of list) {
+      if (!t?.id) continue;
+      const normalized = { ...t, source: "app" };
+      const prev = byId.get(t.id);
+      if (!prev) {
+        byId.set(t.id, normalized);
+        continue;
+      }
+      const prevTs = Date.parse(prev.updatedAt || prev.createdAt || "") || 0;
+      const nextTs = Date.parse(normalized.updatedAt || normalized.createdAt || "") || 0;
+      byId.set(t.id, nextTs >= prevTs ? { ...prev, ...normalized } : prev);
+    }
+    byPath[path] = [...byId.values()];
+  }
+  return { ...base, byPath };
+}
+
+/** Move path-scoped app threads up to repo root and drop empties without messages. */
+export function normalizeChatsDocument(chats) {
+  const base = mergeAppThreadBackup(chats?.byPath ? chats : emptyChats());
+  const byPath = { ...(base.byPath || {}) };
+  const rootKey = "";
+  const root = Array.isArray(byPath[rootKey]) ? [...byPath[rootKey]] : [];
+  const rootIds = new Set(root.map((t) => t?.id).filter(Boolean));
+
+  for (const [path, list] of Object.entries(byPath)) {
+    if (path === rootKey || !Array.isArray(list)) continue;
+    const remain = [];
+    for (const t of list) {
+      if (!t?.id) continue;
+      const src = t.source || "app";
+      if (src !== "app") {
+        remain.push(t);
+        continue;
+      }
+      const normalized = { ...t, source: "app" };
+      if (rootIds.has(normalized.id)) {
+        const idx = root.findIndex((x) => x?.id === normalized.id);
+        if (idx >= 0) {
+          const prev = root[idx];
+          const prevTs = Date.parse(prev.updatedAt || prev.createdAt || "") || 0;
+          const nextTs = Date.parse(normalized.updatedAt || normalized.createdAt || "") || 0;
+          if (nextTs >= prevTs) root[idx] = { ...prev, ...normalized };
+        }
+      } else {
+        root.push(normalized);
+        rootIds.add(normalized.id);
+      }
+    }
+    if (remain.length) byPath[path] = remain;
+    else delete byPath[path];
+  }
+
+  byPath[rootKey] = root.map((t) => ({ ...t, source: t.source || "app" }));
+  if (!byPath[rootKey].length) delete byPath[rootKey];
+  return { ...base, byPath };
+}
+
 export function threadsForPath(chats, path) {
   const key = path ?? "";
   const list = chats?.byPath?.[key];
@@ -34,7 +134,7 @@ export function cursorThreadMatchesRepo(thread, repoRoot) {
 /**
  * Threads shown in the AI tab for `path`.
  * Always includes path-local threads; when path is not repo root, also merges
- * root (`""`) Cursor threads that belong to `repoRoot`.
+ * root (`""`) Cursor/LangSmith imports and local (app) threads for this repo.
  * Each item has `homePath` — use that for upsert / delete / history.
  */
 export function visibleThreads(chats, path, repoRoot = "") {
@@ -47,8 +147,14 @@ export function visibleThreads(chats, path, repoRoot = "") {
   const seen = new Set(local.map((t) => t.id));
   const shared = [];
   for (const t of threadsForPath(chats, "")) {
-    if (!t || t.source !== "cursor" || !t.id || seen.has(t.id)) continue;
-    if (!cursorThreadMatchesRepo(t, repoRoot)) continue;
+    if (!t || !t.id || seen.has(t.id)) continue;
+    const src = (t.source || "app").toLowerCase();
+    // Shared across file focus: Cursor/LangSmith imports + local app threads.
+    if (src === "cursor") {
+      if (!cursorThreadMatchesRepo(t, repoRoot)) continue;
+    } else if (src !== "app" && src !== "langsmith") {
+      continue;
+    }
     seen.add(t.id);
     shared.push({ ...t, homePath: "" });
   }
@@ -63,6 +169,11 @@ export function visibleThreads(chats, path, repoRoot = "") {
     return tb - ta;
   });
   return merged;
+}
+
+/** Local/app threads are stored at repo root so they survive file focus changes. */
+export function appThreadHomePath() {
+  return "";
 }
 
 /** Storage path for a thread (shared Cursor imports live under ""). */

@@ -1,7 +1,7 @@
 const STORAGE_KEY = "codebase-graph-llm";
 
 export const DEFAULT_LLM_SETTINGS = {
-  provider: "openai", // openai | ollama
+  provider: "openai", // openai | local | ollama
   baseUrl: "https://api.openai.com/v1",
   apiKey: "",
   model: "gpt-4o-mini",
@@ -21,6 +21,18 @@ export const MODEL_PRESETS = {
     {
       label: "Efficient",
       models: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano"],
+    },
+  ],
+  local: [
+    {
+      label: "llama.cpp / local OpenAI",
+      models: [
+        "granite-4.1-8b",
+        "llama3.2",
+        "qwen2.5",
+        "mistral",
+        "codellama",
+      ],
     },
   ],
   ollama: [
@@ -50,6 +62,17 @@ export const MODEL_OPTIONS = Object.fromEntries(
   ])
 );
 
+/** Cloud OpenAI (and compatible hosts that need a key). */
+export function providerNeedsApiKey(provider) {
+  return (provider || "openai").toLowerCase() === "openai";
+}
+
+/** OpenAI-compatible /v1/chat/completions (openai + local llama.cpp, etc.). */
+export function providerUsesOpenAiProtocol(provider) {
+  const p = (provider || "openai").toLowerCase();
+  return p === "openai" || p === "local";
+}
+
 export function loadLlmSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -73,6 +96,14 @@ export function providerPresets(provider) {
       provider: "ollama",
       baseUrl: "http://127.0.0.1:11434",
       model: "llama3.2",
+      apiKey: "",
+    };
+  }
+  if (provider === "local") {
+    return {
+      provider: "local",
+      baseUrl: "http://127.0.0.1:8080/v1",
+      model: "granite-4.1-8b",
       apiKey: "",
     };
   }

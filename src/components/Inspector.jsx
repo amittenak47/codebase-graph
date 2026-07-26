@@ -122,6 +122,7 @@ export default function Inspector({
   onNotesChange,
   chats,
   onChatsChange,
+  onRefreshChats,
   hidden,
   onHide,
   onUnhide,
@@ -1166,6 +1167,7 @@ export default function Inspector({
                 fileContent={kind === "file" ? fileContent : ""}
                 chats={chats}
                 onChatsChange={onChatsChange}
+                onRefreshChats={onRefreshChats}
                 pendingPin={pendingAiPin}
                 onPendingPinConsumed={() => setPendingAiPin(null)}
                 rootPath={rootPath}

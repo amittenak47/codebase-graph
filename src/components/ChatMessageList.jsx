@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   formatTs,
   groupMessagesForDisplay,
@@ -7,16 +7,41 @@ import {
 } from "../chatFormat";
 import MarkdownBody from "./MarkdownBody";
 
-function isLongText(text, charLimit = 420, lineLimit = 8) {
-  const s = String(text || "");
-  if (s.length > charLimit) return true;
-  return s.split("\n").length > lineLimit;
-}
-
 function previewText(text, max = 160) {
   const s = String(text || "").replace(/\s+/g, " ").trim();
   if (s.length <= max) return s;
   return `${s.slice(0, max)}…`;
+}
+
+/** Whether rendered content exceeds `maxLines` at the current width. */
+function useExceedsLines(ref, { maxLines = 1, enabled = true, deps = [] } = {}) {
+  const [exceeds, setExceeds] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!enabled) return undefined;
+    const el = ref.current;
+    if (!el) {
+      setExceeds(false);
+      return undefined;
+    }
+
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      let lineHeight = parseFloat(cs.lineHeight);
+      if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
+        lineHeight = (parseFloat(cs.fontSize) || 13) * 1.55;
+      }
+      setExceeds(el.scrollHeight > lineHeight * maxLines + 2);
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- deps passed explicitly
+  }, [enabled, maxLines, ref, ...deps]);
+
+  return exceeds;
 }
 
 function CollapseBtn({ open, onToggle, label = "message" }) {
@@ -167,9 +192,14 @@ function TextBubble({ block, embedded = false }) {
           ? "System"
           : "You";
   // Nested in an assistant turn: head is hidden — always show full markdown.
-  const long = !embedded && isLongText(block.text);
-  const collapsible = long;
+  const bodyRef = useRef(null);
   const [open, setOpen] = useState(true);
+  const textExceeds = useExceedsLines(bodyRef, {
+    maxLines: 3,
+    enabled: !embedded && open,
+    deps: [block.text],
+  });
+  const collapsible = !embedded && textExceeds;
   const showBody = embedded || !collapsible || open;
   const toggle = () => {
     if (collapsible) setOpen((v) => !v);
@@ -208,7 +238,7 @@ function TextBubble({ block, embedded = false }) {
       ) : null}
       {block.text?.trim() ? (
         showBody ? (
-          <div className="ai-msg-body">
+          <div className="ai-msg-body" ref={bodyRef}>
             <MarkdownBody source={block.text} className="ai-msg-md" />
           </div>
         ) : (
@@ -273,31 +303,44 @@ function AssistantTurn({ turn, blocks }) {
   );
   const toolCount = toolBlocks.length;
   const textBlocks = proseBlocks.filter((b) => b.kind !== "reasoning");
-  const longTurn = toolCount >= 4 || textBlocks.some((b) => isLongText(b.text));
-  const [open, setOpen] = useState(!longTurn);
+  const reasoningBlocks = proseBlocks.filter((b) => b.kind === "reasoning");
+  const combinedText = textBlocks.map((b) => b.text).filter(Boolean).join("\n\n");
+  // Plain prose replies stay fully open — collapse only helps for tool/reasoning turns.
+  const collapsible = toolCount > 0 || reasoningBlocks.length > 0;
+  const [open, setOpen] = useState(!collapsible || toolCount < 6);
+  const showBody = !collapsible || open;
+  const toggle = () => {
+    if (collapsible) setOpen((v) => !v);
+  };
 
   return (
-    <div className={`ai-turn is-assistant${open ? "" : " is-collapsed"}`}>
+    <div className={`ai-turn is-assistant${showBody ? "" : " is-collapsed"}`}>
       <div className="ai-turn-head">
         <div className="ai-msg-head-left">
-          <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label="assistant turn" />
-          <button
-            type="button"
-            className="ai-msg-role ai-msg-role-btn"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-          >
-            Assistant
-            {!open && toolCount ? (
-              <span className="ai-turn-count muted"> · {toolCount} tools</span>
-            ) : null}
-          </button>
+          {collapsible ? (
+            <CollapseBtn open={open} onToggle={toggle} label="assistant turn" />
+          ) : null}
+          {collapsible ? (
+            <button
+              type="button"
+              className="ai-msg-role ai-msg-role-btn"
+              onClick={toggle}
+              aria-expanded={open}
+            >
+              Assistant
+              {!open && toolCount ? (
+                <span className="ai-turn-count muted"> · {toolCount} tools</span>
+              ) : null}
+            </button>
+          ) : (
+            <span className="ai-msg-role">Assistant</span>
+          )}
         </div>
         <div className="ai-msg-head-right">
           {turn.at ? <span className="ai-msg-ts">{formatTs(turn.at)}</span> : null}
         </div>
       </div>
-      {open ? (
+      {showBody ? (
         <div className="ai-turn-blocks">
           {proseBlocks.map((b) =>
             renderBlock(b, { embedded: b.kind !== "reasoning" })
@@ -307,7 +350,7 @@ function AssistantTurn({ turn, blocks }) {
       ) : (
         <p className="ai-msg-preview muted">
           {textBlocks.some((b) => b.text?.trim())
-            ? previewText(textBlocks.map((b) => b.text).filter(Boolean).join("\n\n"), 220)
+            ? previewText(combinedText, 220)
             : toolCount
               ? `${toolCount} tool call${toolCount === 1 ? "" : "s"} — expand to view`
               : "Collapsed — expand to view"}
@@ -322,16 +365,30 @@ function AssistantTurn({ turn, blocks }) {
  * Cursor JSONL often stores one assistant event per tool batch — those are
  * grouped into a single assistant turn so empty shells disappear.
  */
-export default function ChatMessageList({ messages = [], trace = null, TraceBlock }) {
+export default function ChatMessageList({
+  messages = [],
+  trace = null,
+  TraceBlock,
+  thinking = false,
+}) {
   const turns = useMemo(() => groupMessagesForDisplay(messages), [messages]);
   const hasInlineTools = useMemo(
     () => turns.some((t) => (t.blocks || []).some((b) => b.kind === "tool")),
     [turns]
   );
+  const listRef = useRef(null);
+  const thinkingRef = useRef(null);
+
+  useEffect(() => {
+    if (!thinking) return;
+    thinkingRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [thinking, messages.length]);
 
   return (
-    <div className="ai-messages">
-      {!messages.length ? <p className="muted">Start a thread or pin a selection from Code.</p> : null}
+    <div className="ai-messages" ref={listRef}>
+      {!messages.length && !thinking ? (
+        <p className="muted">Start a thread or pin a selection from Code.</p>
+      ) : null}
       {turns.map((turn, ti) => {
         const blocks = (turn.blocks || []).map((b, bi) => ({
           ...b,
@@ -346,6 +403,24 @@ export default function ChatMessageList({ messages = [], trace = null, TraceBloc
           </div>
         );
       })}
+      {thinking ? (
+        <div
+          className="ai-turn is-assistant is-thinking"
+          ref={thinkingRef}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="ai-turn-head">
+            <div className="ai-msg-head-left">
+              <span className="ai-msg-role">Assistant</span>
+            </div>
+          </div>
+          <div className="ai-thinking-body">
+            <span className="ai-thinking-spinner" aria-hidden="true" />
+            <span>Thinking…</span>
+          </div>
+        </div>
+      ) : null}
       {TraceBlock && trace ? <TraceBlock trace={trace} hideTools={hasInlineTools} /> : null}
     </div>
   );
