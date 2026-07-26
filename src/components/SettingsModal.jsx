@@ -89,6 +89,8 @@ export default function SettingsModal({
   documentJob,
   onNotesChange,
   onChatsChange,
+  onRefreshChats,
+  onApplyServerChats,
   focusPath = "",
 }) {
   const [form, setForm] = useState(() => loadLlmSettings());
@@ -1084,7 +1086,9 @@ export default function SettingsModal({
                     setSideActionMsg("Importing Cursor transcripts…");
                     try {
                       const res = await importChats({ source: "cursor", path: "", limit: 20 });
-                      if (res.chats) onChatsChange?.(res.chats);
+                      // Import already wrote SQLite — do not PUT app-only chats (that wiped imports).
+                      if (onRefreshChats) await onRefreshChats();
+                      else if (res.chats) (onApplyServerChats || onChatsChange)?.(res.chats);
                       setSideActionMsg(
                         res.ok
                           ? `Imported ${res.imported} Cursor threads` +
@@ -1109,7 +1113,8 @@ export default function SettingsModal({
                     setSideActionMsg("Importing LangSmith…");
                     try {
                       const res = await importChats({ source: "langsmith", path: "", limit: 20 });
-                      if (res.chats) onChatsChange?.(res.chats);
+                      if (onRefreshChats) await onRefreshChats();
+                      else if (res.chats) (onApplyServerChats || onChatsChange)?.(res.chats);
                       setSideActionMsg(
                         res.ok
                           ? `Imported ${res.imported} LangSmith threads` +

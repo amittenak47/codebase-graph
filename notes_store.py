@@ -463,7 +463,7 @@ def replace_chats_document(
         chats = {
             "byPath": chats.get("byPath") if isinstance(chats.get("byPath"), dict) else {}
         }
-    prev = load_chats_from_db(db_path=db_path)
+    prev = load_chats_from_db(db_path=db_path, cursor_limit=None)
     written = record_chat_diff(prev, chats, db_path=db_path)
     with connect(db_path) as conn:
         conn.execute("DELETE FROM chat_threads")
@@ -496,7 +496,8 @@ def upsert_app_chats_document(
     if not isinstance(chats, dict):
         chats = {"byPath": {}}
     by_path = chats.get("byPath") if isinstance(chats.get("byPath"), dict) else {}
-    prev = load_chats_from_db(db_path=db_path)
+    # Full corpus for diff/merge — never the UI hot set (would drop older Cursor rows).
+    prev = load_chats_from_db(db_path=db_path, cursor_limit=None)
 
     next_doc = {"byPath": {k: list(v) for k, v in (prev.get("byPath") or {}).items() if isinstance(v, list)}}
 
@@ -564,6 +565,23 @@ def save_chats_with_history(
     mode_l = (mode or "replace").strip().lower()
     if mode_l in ("upsert", "upsert-app", "app"):
         return upsert_app_chats_document(chats, db_path=db_path, chats_path=chats_path)
+
+    # Guard: an app-only "replace" payload must not wipe Cursor/LangSmith imports.
+    by_path = chats.get("byPath") if isinstance(chats, dict) else None
+    if isinstance(by_path, dict):
+        has_import = any(
+            isinstance(t, dict)
+            and str(t.get("source") or "").lower() in ("cursor", "langsmith")
+            for threads in by_path.values()
+            if isinstance(threads, list)
+            for t in threads
+        )
+        db_imports = chat_thread_count(db_path=db_path, source="cursor") + chat_thread_count(
+            db_path=db_path, source="langsmith"
+        )
+        if db_imports > 0 and not has_import:
+            return upsert_app_chats_document(chats, db_path=db_path, chats_path=chats_path)
+
     return replace_chats_document(chats, db_path=db_path, chats_path=chats_path)
 
 

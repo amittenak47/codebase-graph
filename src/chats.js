@@ -63,31 +63,49 @@ export function mergeAppThreadBackup(chats) {
 
 /**
  * Merge a server hot-set refresh into current client state.
- * - App / langsmith: take server as source of truth (then localStorage backup can still fill gaps).
- * - Cursor: take the new hot set, but keep any Cursor threads already open in prev
- *   that are not in the hot set (opened via search / older page).
+ * - App / langsmith from server when present.
+ * - Cursor: take the new hot set, but keep any Cursor/LangSmith threads already
+ *   open in prev that are not in the incoming document.
+ * - If the server returns an empty stub, keep prev entirely.
  */
 export function mergeHotChatsRefresh(prev, incoming) {
   const next = incoming?.byPath ? incoming : emptyChats();
   const prevBy = prev?.byPath || {};
   const nextBy = { ...(next.byPath || {}) };
 
-  const hotCursorIds = new Set();
+  const incomingCount = Object.values(nextBy).reduce(
+    (n, list) => n + (Array.isArray(list) ? list.length : 0),
+    0
+  );
+  const prevCount = Object.values(prevBy).reduce(
+    (n, list) => n + (Array.isArray(list) ? list.length : 0),
+    0
+  );
+  // Empty sqlite stub / failed load must not wipe a populated working set.
+  if (incomingCount === 0 && prevCount > 0) {
+    const stubby =
+      next.storage === "sqlite" &&
+      (next.cursorTotal == null || Number(next.threadCount) > 0);
+    if (stubby || next.cursorTotal == null) {
+      return prev?.byPath ? prev : emptyChats();
+    }
+  }
+
+  const incomingIds = new Set();
   for (const list of Object.values(nextBy)) {
     if (!Array.isArray(list)) continue;
     for (const t of list) {
-      if (t?.id && (t.source || "").toLowerCase() === "cursor") hotCursorIds.add(t.id);
+      if (t?.id) incomingIds.add(t.id);
     }
   }
 
   for (const [path, list] of Object.entries(prevBy)) {
     if (!Array.isArray(list)) continue;
-    const extras = list.filter(
-      (t) =>
-        t?.id &&
-        (t.source || "").toLowerCase() === "cursor" &&
-        !hotCursorIds.has(t.id)
-    );
+    const extras = list.filter((t) => {
+      if (!t?.id || incomingIds.has(t.id)) return false;
+      const src = (t.source || "app").toLowerCase();
+      return src === "cursor" || src === "langsmith";
+    });
     if (!extras.length) continue;
     const merged = Array.isArray(nextBy[path]) ? [...nextBy[path]] : [];
     const ids = new Set(merged.map((t) => t?.id).filter(Boolean));

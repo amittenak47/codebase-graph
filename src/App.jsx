@@ -214,6 +214,14 @@ export default function App() {
     }
   }, []);
 
+  /** Apply a server chats document locally without PUTing (imports already persisted). */
+  const applyServerChats = useCallback((doc) => {
+    const normalized = normalizeChatsDocument(doc?.byPath ? doc : emptyChats());
+    setChats(normalized);
+    backupAppThreads(normalized);
+    return normalized;
+  }, []);
+
   const refreshChats = useCallback(async () => {
     const c = await fetchChats();
     setChats((prev) => {
@@ -1291,6 +1299,8 @@ export default function App() {
         focusPath={focusPath}
         onNotesChange={setNotes}
         onChatsChange={persistChats}
+        onRefreshChats={refreshChats}
+        onApplyServerChats={applyServerChats}
         onSaved={({ ui }) => {
           if (ui) setUiSettings(ui);
         }}

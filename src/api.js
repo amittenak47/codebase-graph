@@ -88,6 +88,23 @@ export async function saveFile(path, content) {
 
 export const CURSOR_HOT_LIMIT = 40;
 
+function countThreads(chats) {
+  let n = 0;
+  for (const list of Object.values(chats?.byPath || {})) {
+    if (Array.isArray(list)) n += list.length;
+  }
+  return n;
+}
+
+/** True when the payload is the on-disk sqlite pointer, not loaded HEAD rows. */
+export function isChatsSqliteStub(chats) {
+  if (!chats || chats.storage !== "sqlite") return false;
+  if (countThreads(chats) > 0) return false;
+  // Real API loads always include cursorTotal; stubs may only have threadCount.
+  if (chats.cursorTotal != null) return false;
+  return true;
+}
+
 export async function fetchChats({ cursorLimit = CURSOR_HOT_LIMIT, cursorOffset = 0 } = {}) {
   const q = new URLSearchParams();
   if (cursorLimit == null || cursorLimit < 0) q.set("cursorLimit", "all");
@@ -99,7 +116,13 @@ export async function fetchChats({ cursorLimit = CURSOR_HOT_LIMIT, cursorOffset 
     throw new Error(`Load chats failed (${r.status})`);
   }
   const payload = await r.json();
-  return payload.chats ?? payload;
+  const chats = payload.chats ?? payload;
+  if (isChatsSqliteStub(chats)) {
+    throw new Error(
+      "Chat API returned an empty sqlite stub. Restart python server.py so chats load from notes.db."
+    );
+  }
+  return chats;
 }
 
 /** Search / paginate Cursor archives that are outside the hot set. */

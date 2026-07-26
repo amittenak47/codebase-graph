@@ -21,11 +21,14 @@ import notes_store
 
 TOOL_DIR = Path(__file__).resolve().parent
 CHATS_PATH = TOOL_DIR / "chats.json"
+NOTES_DB_PATH = notes_store.NOTES_DB_PATH
 
 
 def _load_chats_doc() -> dict:
-    return notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
-NOTES_DB_PATH = notes_store.NOTES_DB_PATH
+    """Full HEAD document for import mutate/replace (not the UI hot set)."""
+    return notes_store.ensure_chats_db(
+        CHATS_PATH, db_path=NOTES_DB_PATH, cursor_limit=None
+    )
 
 _TS_RE = re.compile(r"<timestamp>\s*(.*?)\s*</timestamp>", re.I | re.S)
 _QUERY_RE = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.I | re.S)
@@ -477,7 +480,10 @@ def import_cursor(
 
     chats["byPath"][path_key] = threads[:200]
     notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
-    chats = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
+    # Return the UI hot set so the client does not need a second PUT.
+    chats = notes_store.load_chats_from_db(
+        db_path=NOTES_DB_PATH, cursor_limit=notes_store.CURSOR_HOT_LIMIT
+    )
     return {
         "ok": True,
         "imported": imported,
@@ -582,7 +588,9 @@ def import_langsmith(
 
     chats["byPath"][path_key] = threads[:200]
     notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
-    chats = notes_store.load_chats_from_db(db_path=NOTES_DB_PATH)
+    chats = notes_store.load_chats_from_db(
+        db_path=NOTES_DB_PATH, cursor_limit=notes_store.CURSOR_HOT_LIMIT
+    )
     return {
         "ok": True,
         "imported": imported,
