@@ -41,7 +41,15 @@ Serves:
   GET      /api/github/branches
   GET      /api/github/diff?ref=&base=
   GET      /api/git/status
-  POST     /api/git/switch
+  POST     /api/git/switch             # { branch, stashIfDirty?, refreshGraph? }
+  POST     /api/git/stash              # confirm-gated from UI
+  POST     /api/git/fetch
+  POST     /api/git/rebase             # { onto? } default @{upstream}
+  GET      /api/git/file-log?path=&limit=
+  GET      /api/git/file-show?path=&commit=
+  GET      /api/graphs/caches
+  POST     /api/graphs/cache           # save current branch graph
+  POST     /api/graphs/restore         # load cache or regenerate for HEAD
   GET/POST /api/snapshots
   GET      /api/snapshots/compare?a=&b=
   POST     /api/snapshots/delete
@@ -74,6 +82,8 @@ import claude_context_bridge
 import crg_bridge
 import document_notes
 import github_notes
+import git_ops
+import branch_cache
 import langsmith_bridge
 import notes_store
 import serena_bridge
@@ -111,6 +121,51 @@ PROJECT_ICON_CANDIDATES = (
     "public/favicon.ico",
 )
 LLM_TIMEOUT_SEC = 120
+
+
+def stamp_git_metadata(obj: dict, *, repo: Path | None = None) -> dict:
+    """Attach git.branch/commit to a note or thread if missing."""
+    if not isinstance(obj, dict):
+        return obj
+    existing = obj.get("git")
+    if isinstance(existing, dict) and (existing.get("branch") or existing.get("commit")):
+        return obj
+    try:
+        ref = git_ops.git_ref(repo or ROOT)
+    except Exception:  # noqa: BLE001
+        return obj
+    if not ref.get("commit") and not ref.get("branch"):
+        return obj
+    return {**obj, "git": {"branch": ref.get("branch") or "", "commit": ref.get("commit") or ""}}
+
+
+def stamp_notes_document(notes: dict) -> dict:
+    if not isinstance(notes, dict):
+        return notes
+    out = {}
+    for key, note in notes.items():
+        if isinstance(note, dict):
+            out[key] = stamp_git_metadata(note)
+        else:
+            out[key] = note
+    return out
+
+
+def stamp_chats_document(chats: dict) -> dict:
+    if not isinstance(chats, dict):
+        return chats
+    by_path = chats.get("byPath")
+    if not isinstance(by_path, dict):
+        return chats
+    next_by = {}
+    for path, threads in by_path.items():
+        if not isinstance(threads, list):
+            next_by[path] = threads
+            continue
+        next_by[path] = [
+            stamp_git_metadata(t) if isinstance(t, dict) else t for t in threads
+        ]
+    return {**chats, "byPath": next_by}
 
 
 def send_image_bytes(handler: BaseHTTPRequestHandler, path: Path) -> bool:
@@ -340,6 +395,7 @@ class Handler(BaseHTTPRequestHandler):
                     "root_name": data.get("root_name") or ROOT.name,
                     "stats": data.get("stats"),
                     "generated_at": data.get("generated_at"),
+                    "git": git_ops.status(ROOT),
                 },
             )
 
@@ -377,6 +433,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/git/status":
             return json_response(self, 200, github_notes.git_status(ROOT))
+
+        if parsed.path == "/api/git/file-log":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            try:
+                limit = int((qs.get("limit") or ["20"])[0])
+            except ValueError:
+                limit = 20
+            return json_response(self, 200, git_ops.file_log(ROOT, rel, limit=limit))
+
+        if parsed.path == "/api/git/file-show":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            commit = unquote((qs.get("commit") or [""])[0])
+            result = git_ops.file_show(ROOT, rel, commit)
+            return json_response(self, 200 if result.get("ok") else 404, result)
+
+        if parsed.path == "/api/graphs/caches":
+            return json_response(self, 200, branch_cache.list_caches())
 
         if parsed.path == "/api/github/diff":
             qs = parse_qs(parsed.query)
@@ -808,11 +883,74 @@ class Handler(BaseHTTPRequestHandler):
             branch = str(payload.get("branch") or "").strip()
             if not branch:
                 return json_response(self, 400, {"error": "branch required"})
+            stash_if_dirty = bool(payload.get("stashIfDirty") or payload.get("stash_if_dirty"))
+            refresh_graph = payload.get("refreshGraph")
+            if refresh_graph is None:
+                refresh_graph = True
             try:
-                result = github_notes.git_switch(ROOT, branch)
+                # Cache outgoing HEAD graph before leaving the branch.
+                cached_before = None
+                try:
+                    cached_before = branch_cache.save_current(root=ROOT)
+                except Exception:  # noqa: BLE001
+                    cached_before = None
+                result = github_notes.git_switch(ROOT, branch, stash_if_dirty=stash_if_dirty)
+                if result.get("ok") and refresh_graph:
+                    graph = branch_cache.after_switch(root=ROOT, prefer_cache=True)
+                    result = {**result, "graph": graph, "cachedBefore": cached_before}
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 409, result)
+
+        if parsed.path == "/api/git/stash":
+            message = payload.get("message") if isinstance(payload.get("message"), str) else None
+            include_untracked = payload.get("includeUntracked")
+            if include_untracked is None:
+                include_untracked = True
+            try:
+                result = git_ops.stash(
+                    ROOT,
+                    message=message,
+                    include_untracked=bool(include_untracked),
+                )
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 409, result)
+
+        if parsed.path == "/api/git/fetch":
+            prune = payload.get("prune")
+            if prune is None:
+                prune = True
+            try:
+                result = git_ops.fetch(ROOT, prune=bool(prune))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 409, result)
+
+        if parsed.path == "/api/git/rebase":
+            onto = payload.get("onto") if isinstance(payload.get("onto"), str) else None
+            try:
+                result = git_ops.rebase(ROOT, onto=onto)
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 409, result)
+
+        if parsed.path == "/api/graphs/cache":
+            try:
+                result = branch_cache.save_current(root=ROOT)
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 400, result)
+
+        if parsed.path == "/api/graphs/restore":
+            prefer_cache = payload.get("preferCache")
+            if prefer_cache is None:
+                prefer_cache = True
+            try:
+                result = branch_cache.after_switch(root=ROOT, prefer_cache=bool(prefer_cache))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200 if result.get("ok") else 400, result)
 
         if parsed.path == "/api/chats/import":
             source = str(payload.get("source") or "").strip().lower()
@@ -841,6 +979,7 @@ class Handler(BaseHTTPRequestHandler):
                         project=project if isinstance(project, str) else None,
                         limit=limit,
                         path=path_key,
+                        root=ROOT,
                     )
                 else:
                     return json_response(self, 400, {"error": "source must be cursor or langsmith"})
@@ -979,13 +1118,14 @@ class Handler(BaseHTTPRequestHandler):
             notes = payload.get("notes")
             if not isinstance(notes, dict):
                 return json_response(self, 400, {"error": "notes must be an object"})
+            notes = stamp_notes_document(notes)
             try:
                 revisions = notes_store.save_notes_with_history(
                     NOTES_PATH, notes, db_path=NOTES_DB_PATH
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
-            return json_response(self, 200, {"ok": True, "revisions": revisions})
+            return json_response(self, 200, {"ok": True, "revisions": revisions, "notes": notes})
 
         if parsed.path == "/api/backends":
             backends = payload.get("backends")
@@ -1001,6 +1141,7 @@ class Handler(BaseHTTPRequestHandler):
             chats = payload.get("chats")
             if not isinstance(chats, dict):
                 return json_response(self, 400, {"error": "chats must be an object"})
+            chats = stamp_chats_document(chats)
             mode = str(payload.get("mode") or "upsert-app").strip().lower()
             try:
                 revisions = notes_store.save_chats_with_history(

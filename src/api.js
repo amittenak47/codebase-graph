@@ -424,14 +424,89 @@ export async function fetchGitStatus() {
   return payload;
 }
 
-export async function switchGitBranch(branch) {
+export async function switchGitBranch(branch, { stashIfDirty = false, refreshGraph = true } = {}) {
   const r = await fetch("/api/git/switch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ branch: branch || "" }),
+    body: JSON.stringify({
+      branch: branch || "",
+      stashIfDirty: Boolean(stashIfDirty),
+      refreshGraph: Boolean(refreshGraph),
+    }),
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Switch branch failed (${r.status})`);
+  return payload;
+}
+
+export async function gitStash({ message, includeUntracked = true } = {}) {
+  const r = await fetch("/api/git/stash", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, includeUntracked }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Stash failed (${r.status})`);
+  return payload;
+}
+
+export async function gitFetch({ prune = true } = {}) {
+  const r = await fetch("/api/git/fetch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prune }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Fetch failed (${r.status})`);
+  return payload;
+}
+
+export async function gitRebase({ onto } = {}) {
+  const r = await fetch("/api/git/rebase", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ onto: onto || undefined }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || payload.hint || `Rebase failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchFileLog(path, limit = 20) {
+  const q = new URLSearchParams({ path: path || "", limit: String(limit) });
+  const r = await fetch(`/api/git/file-log?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `File log failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchFileAtCommit(path, commit) {
+  const q = new URLSearchParams({ path: path || "", commit: commit || "" });
+  const r = await fetch(`/api/git/file-show?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `File show failed (${r.status})`);
+  return payload;
+}
+
+export async function saveGraphCache() {
+  const r = await fetch("/api/graphs/cache", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Cache graph failed (${r.status})`);
+  return payload;
+}
+
+export async function restoreGraphCache({ preferCache = true } = {}) {
+  const r = await fetch("/api/graphs/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ preferCache }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Restore graph failed (${r.status})`);
   return payload;
 }
 

@@ -12,9 +12,13 @@ import {
   fetchNotes,
   fetchSerenaStatus,
   fetchSnapshots,
+  gitFetch,
+  gitRebase,
+  gitStash,
   importChats,
   indexClaudeContext,
   saveBackends,
+  saveGraphCache,
   switchGitBranch,
   syncGithub,
   validateLangsmith,
@@ -91,6 +95,7 @@ export default function SettingsModal({
   onChatsChange,
   onRefreshChats,
   onApplyServerChats,
+  onGraphReload,
   focusPath = "",
 }) {
   const [form, setForm] = useState(() => loadLlmSettings());
@@ -234,20 +239,42 @@ export default function SettingsModal({
 
   async function handleGhSwitchBranch() {
     if (!ghBranchRef) return;
-    if (
-      gitStatus?.dirty &&
-      !window.confirm(
-        "Working tree has uncommitted changes. Switch branch anyway? (Uncommitted edits may carry over or block the switch.)"
-      )
-    ) {
+    const dirty = Boolean(gitStatus?.dirty);
+    let stashIfDirty = false;
+    if (dirty) {
+      const stashFirst = window.confirm(
+        `Working tree is dirty.\n\nOK = stash (-u) then switch to ${ghBranchRef}\nCancel = try switch without stashing (may fail)`
+      );
+      if (stashFirst) stashIfDirty = true;
+      else if (
+        !window.confirm(
+          `Switch to ${ghBranchRef} without stashing? Uncommitted changes may block the switch or carry over.`
+        )
+      ) {
+        return;
+      }
+    } else if (!window.confirm(`Switch to ${ghBranchRef} and refresh the graph cache?`)) {
       return;
     }
     setGhBusy(true);
     setSideActionMsg(`Switching to ${ghBranchRef}…`);
     try {
-      const res = await switchGitBranch(ghBranchRef);
+      const res = await switchGitBranch(ghBranchRef, { stashIfDirty, refreshGraph: true });
       const { git } = await refreshGitHubPanel();
-      setSideActionMsg(res.ok ? `On ${git?.branch || ghBranchRef}` : res.error || "Switch failed");
+      if (res.ok && onGraphReload) {
+        try {
+          await onGraphReload();
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      const graphSrc = res.graph?.source ? ` · graph ${res.graph.source}` : "";
+      const stashed = res.stashed ? " · stashed" : "";
+      setSideActionMsg(
+        res.ok
+          ? `On ${git?.branch || ghBranchRef}${git?.short ? `@${git.short}` : ""}${stashed}${graphSrc}`
+          : res.error || "Switch failed"
+      );
     } catch (err) {
       setSideActionMsg(err.message || String(err));
     } finally {
@@ -255,8 +282,85 @@ export default function SettingsModal({
     }
   }
 
-  async function handleGhBranchDiff() {
-    if (!ghBranchRef) return;
+  async function handleGitStash() {
+    if (!window.confirm("Stash working tree changes (including untracked)?")) return;
+    setGhBusy(true);
+    setSideActionMsg("Stashing…");
+    try {
+      const res = await gitStash({ message: "codebase-graph stash" });
+      await refreshGitHubPanel();
+      setSideActionMsg(res.ok ? res.stdout || "Stashed" : res.error || "Stash failed");
+    } catch (err) {
+      setSideActionMsg(err.message || String(err));
+    } finally {
+      setGhBusy(false);
+    }
+  }
+
+  async function handleGitFetch() {
+    if (!window.confirm("Fetch all remotes (`git fetch --all --prune`)?")) return;
+    setGhBusy(true);
+    setSideActionMsg("Fetching…");
+    try {
+      const res = await gitFetch();
+      await refreshGitHubPanel();
+      setSideActionMsg(res.ok ? res.stdout || "Fetch ok" : res.error || "Fetch failed");
+    } catch (err) {
+      setSideActionMsg(err.message || String(err));
+    } finally {
+      setGhBusy(false);
+    }
+  }
+
+  async function handleGitRebase() {
+    const onto = gitStatus?.upstream
+      ? `upstream (${gitStatus.upstream})`
+      : "@{upstream}";
+    if (!window.confirm(`Rebase current branch onto ${onto}?\nNever force-pushes. Abort locally if conflicts.`)) {
+      return;
+    }
+    setGhBusy(true);
+    setSideActionMsg("Rebasing…");
+    try {
+      const res = await gitRebase();
+      await refreshGitHubPanel();
+      if (res.ok && onGraphReload) {
+        try {
+          await onGraphReload();
+        } catch {
+          /* ignore */
+        }
+      }
+      setSideActionMsg(
+        res.ok
+          ? res.stdout || "Rebase ok"
+          : `${res.error || "Rebase failed"}${res.hint ? ` — ${res.hint}` : ""}`
+      );
+    } catch (err) {
+      setSideActionMsg(err.message || String(err));
+    } finally {
+      setGhBusy(false);
+    }
+  }
+
+  async function handleSaveGraphCache() {
+    setGhBusy(true);
+    setSideActionMsg("Caching graph for this branch…");
+    try {
+      const res = await saveGraphCache();
+      setSideActionMsg(
+        res.ok
+          ? `Cached ${res.cache?.branch || "HEAD"}@${res.cache?.short || "?"} → ${res.cache?.path || "graphs/"}`
+          : res.error || "Cache failed"
+      );
+    } catch (err) {
+      setSideActionMsg(err.message || String(err));
+    } finally {
+      setGhBusy(false);
+    }
+  }
+
+  async function handleGhBranchDiff() {    if (!ghBranchRef) return;
     setGhBusy(true);
     setSideActionMsg(`Comparing ${ghBranchRef} vs HEAD…`);
     try {
@@ -398,7 +502,7 @@ export default function SettingsModal({
                 {currentBranch ? (
                   <StatusLine
                     label="Checked out"
-                    value={`${currentBranch}${gitStatus?.dirty ? " · dirty" : ""}`}
+                    value={`${currentBranch}${gitStatus?.short ? `@${gitStatus.short}` : ""}${gitStatus?.dirty ? " · dirty" : ""}${gitStatus?.upstream ? ` · ${gitStatus.upstream}` : ""}`}
                   />
                 ) : gitStatus?.error ? (
                   <p className="settings-option-hint is-warn">{gitStatus.error}</p>
@@ -410,7 +514,7 @@ export default function SettingsModal({
                 ) : null}
                 <label className="field settings-github-branch">
                   <span>
-                    <Tip text="Local and remote branch refs from git. Switch checks out the branch in the scanned repo (confirm if dirty). Compare lists files that differ vs HEAD — metadata only, does not swap the graph.">
+                    <Tip text="Local and remote branch refs. Switch: confirm-gated; optional stash if dirty; caches/restores data.json (+ CRG) per branch@commit under graphs/.">
                       Branch
                     </Tip>
                   </span>
@@ -445,6 +549,20 @@ export default function SettingsModal({
                     disabled={!ghBranchRef || ghBusy}
                   >
                     Compare vs HEAD
+                  </button>
+                </div>
+                <div className="btn-row settings-github-actions">
+                  <button type="button" className="btn btn-ghost" onClick={handleGitStash} disabled={ghBusy || !gitStatus?.dirty}>
+                    Stash
+                  </button>
+                  <button type="button" className="btn btn-ghost" onClick={handleGitFetch} disabled={ghBusy}>
+                    Fetch
+                  </button>
+                  <button type="button" className="btn btn-ghost" onClick={handleGitRebase} disabled={ghBusy}>
+                    Rebase
+                  </button>
+                  <button type="button" className="btn btn-ghost" onClick={handleSaveGraphCache} disabled={ghBusy}>
+                    Cache graph
                   </button>
                 </div>
               </div>

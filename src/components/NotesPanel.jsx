@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { deleteNoteRevision, fetchNoteHistory, restoreNoteRevision, saveNotes } from "../api";
+import { formatGitBadge, isOtherBranchGit, matchesCurrentGit } from "../gitFormat";
 import {
   defaultNotePlaceholders,
   noteScopeDescription,
@@ -42,6 +43,8 @@ export default function NotesPanel({
   onNotesChange,
   selection = null,
   onRevealSelection,
+  gitRef = null,
+  tree = null,
 }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -56,6 +59,7 @@ export default function NotesPanel({
   const [showPreview, setShowPreview] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState(null);
   const [pendingDeletePath, setPendingDeletePath] = useState(false);
+  const [gitScope, setGitScope] = useState("current"); // current | all
   const dirtyRef = useRef(false);
   const key = pathNoteKey(path);
 
@@ -74,6 +78,41 @@ export default function NotesPanel({
   const isDocNote =
     noteMeta.source === "llm-document" || noteMeta.kind === "documentation";
   const isLocked = Boolean(noteMeta.locked);
+  const gitBadge = formatGitBadge(pathNote?.git || notes[key]?.git);
+  const noteOnOtherBranch = isOtherBranchGit(pathNote?.git || notes[key]?.git, gitRef);
+
+  const orphanNotes = useMemo(() => {
+    if (!notes || typeof notes !== "object") return [];
+    const pathsInTree = new Set();
+    const walk = (node) => {
+      if (!node) return;
+      if (typeof node.path === "string") pathsInTree.add(node.path);
+      for (const c of node.children || []) walk(c);
+    };
+    if (tree) walk(tree);
+    const items = [];
+    for (const [k, note] of Object.entries(notes)) {
+      if (!note || typeof note !== "object") continue;
+      if (k.startsWith("gh:") || k.startsWith("sel:")) continue;
+      if (pathsInTree.has(k) || k === "") continue;
+      // Path note whose file is missing from this branch's graph.
+      items.push({ key: k, note, gitBadge: formatGitBadge(note.git) });
+    }
+    items.sort((a, b) => String(a.key).localeCompare(String(b.key)));
+    return items.slice(0, 40);
+  }, [notes, tree]);
+
+  const otherBranchNotes = useMemo(() => {
+    if (!notes || typeof notes !== "object" || !gitRef) return [];
+    const items = [];
+    for (const [k, note] of Object.entries(notes)) {
+      if (!note || typeof note !== "object") continue;
+      if (k.startsWith("gh:") || k.startsWith("sel:")) continue;
+      if (!isOtherBranchGit(note.git, gitRef)) continue;
+      items.push({ key: k, note, gitBadge: formatGitBadge(note.git) });
+    }
+    return items.slice(0, 40);
+  }, [notes, gitRef]);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -354,6 +393,59 @@ export default function NotesPanel({
           {noteMeta.guardian === "pass" ? " · Guardian pass" : ""}
           {noteMeta.updated ? " · Updated" : ""}
         </p>
+      ) : null}
+      {gitBadge ? (
+        <p
+          className={`notes-git-badge${noteOnOtherBranch ? " is-other-branch" : ""}`}
+          title="Git ref when this note was last saved"
+        >
+          {gitBadge}
+          {noteOnOtherBranch ? " · other branch" : ""}
+        </p>
+      ) : null}
+      {(orphanNotes.length > 0 || otherBranchNotes.length > 0) ? (
+        <div className="notes-git-scope">
+          <label className="field notes-git-scope-filter">
+            <span className="sr-only">Notes git scope</span>
+            <select
+              className="cg-select"
+              value={gitScope}
+              onChange={(e) => setGitScope(e.target.value)}
+              aria-label="Notes git scope"
+            >
+              <option value="current">Current branch + unscoped</option>
+              <option value="all">All branches</option>
+            </select>
+          </label>
+          {gitScope === "all" && otherBranchNotes.length > 0 ? (
+            <div className="notes-orphan-block">
+              <p className="section-label">Other branch notes</p>
+              <ul className="notes-orphan-list">
+                {otherBranchNotes.map((item) => (
+                  <li key={item.key}>
+                    <span className="notes-orphan-path">{item.key || "(root)"}</span>
+                    {item.gitBadge ? <span className="notes-git-badge is-inline">{item.gitBadge}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {orphanNotes.length > 0 ? (
+            <div className="notes-orphan-block">
+              <p className="section-label">Orphan notes (path missing on this branch)</p>
+              <ul className="notes-orphan-list">
+                {orphanNotes
+                  .filter((item) => gitScope === "all" || matchesCurrentGit(item.note?.git, gitRef))
+                  .map((item) => (
+                    <li key={item.key}>
+                      <span className="notes-orphan-path">{item.key}</span>
+                      {item.gitBadge ? <span className="notes-git-badge is-inline">{item.gitBadge}</span> : null}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
       ) : null}
       <label className="field">
         <span>Title</span>

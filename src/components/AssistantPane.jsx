@@ -25,6 +25,7 @@ export default function AssistantPane({
   pendingAiPin,
   onPendingPinConsumed,
   rootPath = "",
+  gitRef = null,
 }) {
   const [localTab, setLocalTab] = useState(subTab === "notes" ? "notes" : "ask");
   const tab = onSubTabChange ? subTab : localTab;
@@ -105,6 +106,7 @@ export default function AssistantPane({
             pendingPin={pendingAiPin}
             onPendingPinConsumed={onPendingPinConsumed}
             rootPath={rootPath}
+            gitRef={gitRef}
           />
         ) : (
           <NotesPanel
@@ -113,6 +115,7 @@ export default function AssistantPane({
             displayName={displayName}
             notes={notes}
             onNotesChange={onNotesChange}
+            gitRef={gitRef}
           />
         )}
       </div>

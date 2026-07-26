@@ -24,6 +24,23 @@ CHATS_PATH = TOOL_DIR / "chats.json"
 NOTES_DB_PATH = notes_store.NOTES_DB_PATH
 
 
+def _attach_git(thread: dict[str, Any], root: str | Path | None) -> dict[str, Any]:
+    if not root or not isinstance(thread, dict):
+        return thread
+    try:
+        import git_ops
+
+        ref = git_ops.git_ref(Path(root))
+        if ref.get("commit") or ref.get("branch"):
+            return {
+                **thread,
+                "git": {"branch": ref.get("branch") or "", "commit": ref.get("commit") or ""},
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return thread
+
+
 def _load_chats_doc() -> dict:
     """Full HEAD document for import mutate/replace (not the UI hot set)."""
     return notes_store.ensure_chats_db(
@@ -458,6 +475,7 @@ def import_cursor(
         )
         if not thread:
             continue
+        thread = _attach_git(thread, repo_root_str)
         if eid in known:
             # Refresh content in place so format fixes apply on re-import.
             home, idx = known[eid]
@@ -504,6 +522,7 @@ def import_langsmith(
     project: str | None = None,
     limit: int = 20,
     path: str = "",
+    root: str | Path | None = None,
 ) -> dict[str, Any]:
     import langsmith_bridge
 
@@ -582,6 +601,7 @@ def import_langsmith(
                 "raw": {"inputs": inputs, "outputs": outputs, "extra": run.get("extra")},
             },
         }
+        thread = _attach_git(thread, root)
         threads.insert(0, thread)
         known[eid] = (path_key, 0)
         imported += 1

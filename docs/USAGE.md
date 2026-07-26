@@ -77,8 +77,10 @@ Hide nodes from the inspector; unhide from the toolbar.
 ## GitHub knowledge
 
 - Settings → **GitHub** → Sync PRs & issues (or Inspector → **GitHub** → Sync) uses the `gh` CLI to import notes keyed `gh:pr:N` / `gh:issue:N` with full comment threads and file patches.
-- Detail view: Markdown summary, scrollable thread, read-only Monaco diff for each file. Branch names are badges only — no full branch tree / graph swap.
-- Optional branch tip vs HEAD lists changed files (patch metadata), same idea as PR files.
+- Detail view: Markdown summary, scrollable thread, read-only Monaco diff for each file.
+- **Branch ops** (confirm-gated): **Switch** (optional stash if dirty), **Stash**, **Fetch**, **Rebase** onto upstream. Never force-pushes.
+- **Graph cache:** Switch saves/restores `data.json` (+ CRG when present) under `graphs/<branch>/<sha>/`. Miss → runs `generate.py`. **Cache graph** saves the current HEAD without switching.
+- Inspector **Code → History** dropdown: `git log --follow` then `git show commit:path` in a read-only buffer (does not swap the graph).
 
 ## Chat import & traces
 
@@ -100,9 +102,9 @@ Hide nodes from the inspector; unhide from the toolbar.
 - File-local threads stay path-scoped. New / Send always write to the current path (or the shared thread’s home path if you reply inside a shared Cursor thread).
 - Re-import refreshes existing Cursor threads by `externalId` (`cursor:<abspath>`) and skips LangSmith dupes (`langsmith:<runId>`).
 
-### Branch invariance
+### Branch invariance + git badges
 
-Chat import and display are **not tied to the scanned repo’s git branch**. Transcripts come from Cursor’s `agent-transcripts` folders; `chats.json` lives in the tool directory (`codebase-graph/`). Switching branches in Servo (or any scanned root) does not hide or remount these threads.
+Chat **storage** is not remounted per git branch (SQLite / tool-dir). Transcripts still come from Cursor’s `agent-transcripts`. New/saved notes and local chats are stamped with `git: { branch, commit }` for badges and filters (current branch + unscoped vs all). Path notes whose file is missing from the current graph appear under **Orphan notes**.
 
 ### Notes
 

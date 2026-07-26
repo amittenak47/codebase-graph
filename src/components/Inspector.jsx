@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import { childCounts, findNode } from "../graph/layout";
-import { fetchFile, saveFile, saveNotes } from "../api";
+import { fetchFile, saveFile, saveNotes, fetchFileLog, fetchFileAtCommit } from "../api";
 import {
   languageFromPath,
   notesForPath,
@@ -123,6 +123,7 @@ export default function Inspector({
   chats,
   onChatsChange,
   onRefreshChats,
+  gitRef = null,
   hidden,
   onHide,
   onUnhide,
@@ -179,6 +180,11 @@ export default function Inspector({
   const [fileLoading, setFileLoading] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
+  const [historyCommits, setHistoryCommits] = useState([]);
+  const [historyCommit, setHistoryCommit] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [historyView, setHistoryView] = useState(false);
   const [selection, setSelection] = useState(null);
   const [selTitle, setSelTitle] = useState("");
   const [selBody, setSelBody] = useState("");
@@ -277,7 +283,39 @@ export default function Inspector({
     setCtxMenu(null);
     setPendingAiPin(null);
     setShowDiff(false);
+    setHistoryCommit("");
+    setHistoryView(false);
+    setHistoryCommits([]);
+    setHistoryError("");
   }, [selectedPath, kind]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!filePath || isImagePath(filePath)) {
+      setHistoryCommits([]);
+      return;
+    }
+    setHistoryLoading(true);
+    setHistoryError("");
+    fetchFileLog(filePath, 20)
+      .then((res) => {
+        if (cancelled) return;
+        setHistoryCommits(Array.isArray(res.commits) ? res.commits : []);
+        if (!res.ok && res.error) setHistoryError(res.error);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setHistoryCommits([]);
+          setHistoryError(err.message || String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filePath]);
 
   useEffect(() => {
     const n = notes[pathNoteKey(selectedPath)] || {};
@@ -435,8 +473,40 @@ export default function Inspector({
   function handleRestoreAll() {
     setFileContent(baselineContent);
     writeEditorValue(baselineContent);
+    setHistoryView(false);
+    setHistoryCommit("");
     setFileStatus("Restored to last saved");
     setTab("code");
+  }
+
+  async function handleHistorySelect(sha) {
+    if (!filePath) return;
+    if (!sha) {
+      setHistoryCommit("");
+      setHistoryView(false);
+      setFileContent(baselineContent);
+      writeEditorValue(baselineContent);
+      setReadOnly(false);
+      setFileStatus("");
+      return;
+    }
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const res = await fetchFileAtCommit(filePath, sha);
+      if (!res.ok) throw new Error(res.error || "Failed to load revision");
+      setHistoryCommit(sha);
+      setHistoryView(true);
+      setFileContent(res.content || "");
+      writeEditorValue(res.content || "");
+      setReadOnly(true);
+      setShowDiff(false);
+      setFileStatus(`Viewing ${res.short || sha.slice(0, 7)} (read-only)`);
+    } catch (err) {
+      setHistoryError(err.message || String(err));
+    } finally {
+      setHistoryLoading(false);
+    }
   }
 
   function revealSelection(sel) {
@@ -999,6 +1069,7 @@ export default function Inspector({
                 <>
               {fileLoading && <p className="muted">Loading…</p>}
               {fileError && <p className="error-msg">{fileError}</p>}
+              {historyError && <p className="error-msg">{historyError}</p>}
               {!fileLoading && !fileError && (
                 <>
                   <div className="code-toolbar">
@@ -1014,12 +1085,29 @@ export default function Inspector({
                       )}
                     </div>
                     <div className="btn-row">
+                      <label className="code-history-select" title="View this file at a past commit (does not switch the graph)">
+                        <span className="sr-only">File history</span>
+                        <select
+                          className="cg-select"
+                          value={historyCommit}
+                          disabled={historyLoading || !historyCommits.length}
+                          onChange={(e) => handleHistorySelect(e.target.value)}
+                          aria-label="File history"
+                        >
+                          <option value="">History (HEAD)</option>
+                          {historyCommits.map((c) => (
+                            <option key={c.commit} value={c.commit}>
+                              {c.short} · {c.date} · {c.subject?.slice(0, 48) || ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                       <label className="toggle">
                         <input
                           type="checkbox"
-                          checked={readOnly}
+                          checked={readOnly || historyView}
                           onChange={(e) => setReadOnly(e.target.checked)}
-                          disabled={showDiff}
+                          disabled={showDiff || historyView}
                         />
                         <span>Read only</span>
                       </label>
@@ -1150,6 +1238,8 @@ export default function Inspector({
                 onNotesChange={onNotesChange}
                 selection={selection}
                 onRevealSelection={revealSelection}
+                gitRef={gitRef}
+                tree={tree}
               />
             </div>
           )}
@@ -1171,6 +1261,7 @@ export default function Inspector({
                 pendingPin={pendingAiPin}
                 onPendingPinConsumed={() => setPendingAiPin(null)}
                 rootPath={rootPath}
+                gitRef={gitRef}
               />
             </div>
           )}

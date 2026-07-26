@@ -27,7 +27,7 @@ Branch: `feature/notes-agents`
 - Import **dedupe** / refresh via `externalId`; USAGE configure/validate guide
 - Optional **LangSmith tracing** on `/api/llm/chat`; Settings Validate
 - Cursor message formatting: readable text, eye metadata, tool mini-cards, source filters, timestamps
-- Chat storage is **git-branch invariant** (tool-dir `chats.json`, Cursor transcript files)
+- Chat storage is **git-branch invariant** (tool-dir SQLite / chats stub); threads may carry `git` metadata for filtering
 
 ### Locked documentation notes
 - Document job writes `meta.kind=documentation`, `meta.locked=true`; Notes panel is read-only until Unlock
@@ -35,9 +35,18 @@ Branch: `feature/notes-agents`
 - Update mode second-passes existing note + current source; always skips locked notes
 - USAGE small-folder test steps; smoke phase 1 asserts lock meta
 
+### Cursor hot set + refresh safety
+- Top-K Cursor load + search older imports; refresh no longer wipes imports via stub/app-only PUT
+
+### Git branches (this pass)
+- Confirm-gated **Stash** / **Fetch** / **Rebase** + safer **Switch** (optional auto-stash) in Settings → GitHub
+- Per-branch graph cache under `graphs/<branch>/<sha>/` (`data.json` + optional CRG); switch loads cache or regenerates
+- Inspector Code **History** dropdown → `git log --follow` / `git show` (read-only, no graph swap)
+- Notes/chats stamped with `git: { branch, commit }`; badges; AI/Notes filters for current vs all branches; orphan path notes list
+
 ## Next (planned)
 
-1. **Git branches** — confirm-gated stash/fetch/rebase; per-branch graph cache; file history; git badges + orphan/other-branch notes/chats
+_(none — git-branches was the last planned item on this roadmap)_
 
 ## Dev reminder
 

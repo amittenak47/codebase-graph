@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchData, fetchNotes, fetchChats, saveChats, fetchCrgRelations, fetchCrgImpact, fetchCrgQuery } from "./api";
+import { fetchData, fetchNotes, fetchChats, saveChats, fetchCrgRelations, fetchCrgImpact, fetchCrgQuery, fetchGitStatus } from "./api";
 import GraphView from "./graph/GraphView";
 import {
   buildFlatIndex,
@@ -32,6 +32,7 @@ export default function App() {
   const [generatedAt, setGeneratedAt] = useState("");
   const [notes, setNotes] = useState({});
   const [chats, setChats] = useState(() => emptyChats());
+  const [gitRef, setGitRef] = useState({ branch: "", commit: "", short: "" });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(() => new Set([""]));
@@ -177,8 +178,9 @@ export default function App() {
       fetchData(),
       fetchNotes().catch(() => ({})),
       fetchChats().catch(() => emptyChats()),
+      fetchGitStatus().catch(() => null),
     ])
-      .then(([data, n, c]) => {
+      .then(([data, n, c, git]) => {
         setTree(data.tree);
         setRootName(data.root_name || data.tree?.name || "repo");
         setRootPath(data.root_path || "");
@@ -186,11 +188,38 @@ export default function App() {
         setGeneratedAt(data.generated_at || "");
         setNotes(n);
         setChats(normalizeChatsDocument(c?.byPath ? c : emptyChats()));
+        if (git?.ok) {
+          setGitRef({
+            branch: git.branch || "",
+            commit: git.commit || "",
+            short: git.short || (git.commit || "").slice(0, 7),
+          });
+        }
         document.title = `${data.root_name || "Repo"} · Codebase Graph`;
         const key = data.root_name || data.tree?.name || "repo";
         setBookmarks(loadBookmarks(key));
       })
       .catch((err) => setError(err.message));
+  }, []);
+
+  const reloadGraph = useCallback(async () => {
+    const [data, git] = await Promise.all([
+      fetchData(),
+      fetchGitStatus().catch(() => null),
+    ]);
+    setTree(data.tree);
+    setRootName(data.root_name || data.tree?.name || "repo");
+    setRootPath(data.root_path || "");
+    setStats(data.stats);
+    setGeneratedAt(data.generated_at || "");
+    if (git?.ok) {
+      setGitRef({
+        branch: git.branch || "",
+        commit: git.commit || "",
+        short: git.short || (git.commit || "").slice(0, 7),
+      });
+    }
+    return data;
   }, []);
 
   useEffect(() => {
@@ -1228,6 +1257,7 @@ export default function App() {
                 onRefreshChats: refreshChats,
                 onSubTabChange: setAssistantSubTab,
                 rootPath,
+                gitRef,
               }}
             />
           )}
@@ -1244,6 +1274,7 @@ export default function App() {
           chats={chats}
           onChatsChange={persistChats}
           onRefreshChats={refreshChats}
+          gitRef={gitRef}
           hidden={hidden}
           onHide={onHide}
           onUnhide={onUnhide}
@@ -1301,6 +1332,7 @@ export default function App() {
         onChatsChange={persistChats}
         onRefreshChats={refreshChats}
         onApplyServerChats={applyServerChats}
+        onGraphReload={reloadGraph}
         onSaved={({ ui }) => {
           if (ui) setUiSettings(ui);
         }}

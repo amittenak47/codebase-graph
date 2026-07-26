@@ -24,6 +24,7 @@ import {
   upsertThread,
   visibleThreads,
 } from "../chats";
+import { formatGitBadge, matchesCurrentGit } from "../gitFormat";
 import { loadLlmSettings, providerNeedsApiKey } from "../llmSettings";
 import { loadUiSettings } from "../uiSettings";
 import ChatMessageList from "./ChatMessageList";
@@ -74,6 +75,7 @@ export default function AiChatPanel({
   pendingPin,
   onPendingPinConsumed,
   rootPath = "",
+  gitRef = null,
 }) {
   const pathKey = path ?? "";
   const isRepoRoot = pathKey === "";
@@ -82,10 +84,14 @@ export default function AiChatPanel({
     [chats, pathKey, rootPath]
   );
   const [sourceFilter, setSourceFilter] = useState("all");
-  const filteredThreads = useMemo(
-    () => filterThreads(threads, sourceFilter),
-    [threads, sourceFilter]
-  );
+  const [gitScope, setGitScope] = useState("current");
+  const filteredThreads = useMemo(() => {
+    let list = filterThreads(threads, sourceFilter);
+    if (gitScope === "current" && gitRef) {
+      list = list.filter((t) => matchesCurrentGit(t.git, gitRef));
+    }
+    return list;
+  }, [threads, sourceFilter, gitScope, gitRef]);
   const filterCounts = useMemo(() => {
     const counts = { all: threads.length, local: 0, cursor: 0, langsmith: 0 };
     for (const t of threads) {
@@ -520,6 +526,20 @@ export default function AiChatPanel({
             </select>
           </label>
         ) : null}
+        {gitRef?.branch || gitRef?.commit ? (
+          <label className="ai-filter-select">
+            <span className="sr-only">Filter threads by git branch</span>
+            <select
+              className="cg-select"
+              value={gitScope}
+              onChange={(e) => setGitScope(e.target.value)}
+              aria-label="Filter threads by git branch"
+            >
+              <option value="current">This branch + unscoped</option>
+              <option value="all">All branches</option>
+            </select>
+          </label>
+        ) : null}
         {showCursorFinder && (hasMoreCursor || cursorTotal > 0) ? (
           <div className="ai-cursor-finder">
             <label className="ai-cursor-finder-label">
@@ -649,6 +669,14 @@ export default function AiChatPanel({
                       <span className={`ai-source-badge is-${threadSourceKey(t)}`}>
                         {threadSourceKey(t)}
                       </span>
+                      {formatGitBadge(t.git) ? (
+                        <span
+                          className={`ai-source-badge is-git${!matchesCurrentGit(t.git, gitRef) ? " is-other-branch" : ""}`}
+                          title="Saved on this git ref"
+                        >
+                          {formatGitBadge(t.git)}
+                        </span>
+                      ) : null}
                       {t.pinned ? <span className="ai-source-badge is-pinned">pinned</span> : null}
                       {t.homePath === "" && pathKey !== "" ? (
                         <span className="ai-source-badge is-shared" title="Stored under repo root">
