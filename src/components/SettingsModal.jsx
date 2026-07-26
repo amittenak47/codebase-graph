@@ -89,6 +89,7 @@ export default function SettingsModal({
   documentJob,
   onNotesChange,
   onChatsChange,
+  focusPath = "",
 }) {
   const [form, setForm] = useState(() => loadLlmSettings());
   const [ui, setUi] = useState(() => loadUiSettings());
@@ -97,6 +98,8 @@ export default function SettingsModal({
   const [serenaStatus, setSerenaStatus] = useState(null);
   const [sideActionMsg, setSideActionMsg] = useState("");
   const [docMode, setDocMode] = useState("missing");
+  const [docTarget, setDocTarget] = useState("workspace");
+  const [docDirectory, setDocDirectory] = useState("");
   const [snapshots, setSnapshots] = useState([]);
   const [snapName, setSnapName] = useState("");
   const [snapA, setSnapA] = useState("");
@@ -130,6 +133,9 @@ export default function SettingsModal({
     setUi(loadUiSettings());
     setSideActionMsg("");
     setSnapCompare(null);
+    if (focusPath) {
+      setDocDirectory((prev) => prev || focusPath);
+    }
     refreshCrg?.().catch(() => {});
     fetchBackends()
       .then(setBackends)
@@ -893,34 +899,79 @@ export default function SettingsModal({
 
               <div className="settings-doc-action">
                 <p className="settings-doc-action-hint">
-                  Runs on files in the <strong>current workspace graph</strong> — not a folder picker. Scope
-                  controls missing vs all notes; Guidelines dir above is only for the quality gate rubric.
+                  <strong>Document</strong> writes new notes (missing or all unlocked).{" "}
+                  <strong>Update</strong> re-reads existing notes with the current source and
+                  revises them. LLM notes are saved <strong>locked</strong> (read-only until you
+                  unlock). Locked notes are always skipped. Guidelines dir is only for the quality
+                  gate rubric.
                 </p>
                 <div className="btn-row settings-doc-action-row">
                   <select
                     className="cg-select"
+                    value={docTarget}
+                    onChange={(e) => setDocTarget(e.target.value)}
+                    aria-label="Document target"
+                  >
+                    <option value="workspace">Full workspace</option>
+                    <option value="directory">Directory…</option>
+                  </select>
+                  <select
+                    className="cg-select"
                     value={docMode}
                     onChange={(e) => setDocMode(e.target.value)}
-                    aria-label="Document scope"
+                    aria-label="Document action"
                   >
-                    <option value="missing">Missing notes only</option>
-                    <option value="all">All files</option>
+                    <option value="missing">Document · missing only</option>
+                    <option value="all">Document · all unlocked</option>
+                    <option value="update">Update · existing notes</option>
                   </select>
+                </div>
+                {docTarget === "directory" ? (
+                  <label className="field" style={{ marginTop: 8 }}>
+                    <span>
+                      <Tip text={"Relative path under the scanned workspace (e.g. src/components).\nSeeded from the graph focus folder when Settings opens."}>
+                        Directory
+                      </Tip>
+                    </span>
+                    <input
+                      value={docDirectory}
+                      onChange={(e) => setDocDirectory(e.target.value)}
+                      placeholder={focusPath || "src/components"}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                ) : null}
+                <div className="btn-row settings-doc-action-row" style={{ marginTop: 8 }}>
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={docBusy}
+                    disabled={
+                      docBusy || (docTarget === "directory" && !docDirectory.trim())
+                    }
                     onClick={async () => {
                       await persistBackends();
+                      const directory =
+                        docTarget === "directory" ? docDirectory.trim().replace(/\\/g, "/") : null;
                       try {
-                        await runDocument?.({ mode: docMode });
-                        setSideActionMsg("Document job started — watch the notification bell");
+                        await runDocument?.({ mode: docMode, directory });
+                        setSideActionMsg(
+                          docMode === "update"
+                            ? "Update job started — watch the notification bell"
+                            : "Document job started — watch the notification bell"
+                        );
                       } catch (err) {
                         setSideActionMsg(err.message || String(err));
                       }
                     }}
                   >
-                    {docBusy ? "Documenting…" : "Document files…"}
+                    {docBusy
+                      ? docMode === "update"
+                        ? "Updating…"
+                        : "Documenting…"
+                      : docMode === "update"
+                        ? "Update notes…"
+                        : "Document files…"}
                   </button>
                 </div>
               </div>

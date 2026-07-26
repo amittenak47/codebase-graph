@@ -10,6 +10,15 @@ export default defineConfig({
       "/data.json": "http://127.0.0.1:8765",
       "/notes.json": "http://127.0.0.1:8765",
     },
+    watch: {
+      // SQLite DBs under snapshots/notes can be locked; watching them crashes Vite (EBUSY).
+      ignored: [
+        "**/snapshots/**",
+        "**/.code-review-graph/**",
+        "**/*.db",
+        "**/*.db-*",
+      ],
+    },
   },
   build: {
     outDir: "dist",

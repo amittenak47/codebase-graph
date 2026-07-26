@@ -29,10 +29,15 @@ Branch: `feature/notes-agents`
 - Cursor message formatting: readable text, eye metadata, tool mini-cards, source filters, timestamps
 - Chat storage is **git-branch invariant** (tool-dir `chats.json`, Cursor transcript files)
 
+### Locked documentation notes
+- Document job writes `meta.kind=documentation`, `meta.locked=true`; Notes panel is read-only until Unlock
+- Target: **full workspace** or **directory** prefix; actions: document missing / document all unlocked / **update** existing
+- Update mode second-passes existing note + current source; always skips locked notes
+- USAGE small-folder test steps; smoke phase 1 asserts lock meta
+
 ## Next (planned)
 
-1. **Locked documentation notes** — mark LLM/docs notes; selected-folder document job test + USAGE steps
-2. **Git branches** — confirm-gated stash/fetch/rebase; per-branch graph cache; file history; git badges + orphan/other-branch notes/chats
+1. **Git branches** — confirm-gated stash/fetch/rebase; per-branch graph cache; file history; git badges + orphan/other-branch notes/chats
 
 ## Dev reminder
 

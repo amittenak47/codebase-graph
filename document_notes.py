@@ -160,6 +160,47 @@ def list_file_paths_from_data(limit: int = MAX_PATHS_DEFAULT) -> list[str]:
     return files
 
 
+def filter_paths_by_directory(paths: list[str], directory: str | None) -> list[str]:
+    """Keep paths under a relative directory prefix (or exact file match)."""
+    prefix = (directory or "").replace("\\", "/").strip("/")
+    if not prefix:
+        return list(paths)
+    out: list[str] = []
+    for p in paths:
+        rel = (p or "").replace("\\", "/").lstrip("/")
+        if rel == prefix or rel.startswith(prefix + "/"):
+            out.append(rel)
+    return out
+
+
+def _note_is_locked(note: dict[str, Any] | None) -> bool:
+    meta = (note or {}).get("meta") if isinstance(note, dict) else None
+    return bool(isinstance(meta, dict) and meta.get("locked"))
+
+
+def _doc_system_prompt(*, update: bool) -> str:
+    structure = (
+        "Use these sections when relevant:\n"
+        "- Purpose\n"
+        "- Layout / structure\n"
+        "- Key APIs / exports\n"
+        "- Usage\n"
+        "- Related paths\n"
+    )
+    if update:
+        return (
+            "You update an existing documentation note so it matches the current source file. "
+            "Preserve useful structure and accurate claims; correct outdated details; add new "
+            "exports/APIs; remove stale ones. Write concise Markdown. Do not invent APIs not in the file.\n"
+            + structure
+        )
+    return (
+        "You document source files for a codebase graph tool. "
+        "Write concise Markdown. Do not invent APIs not in the file.\n"
+        + structure
+    )
+
+
 def _read_file(repo: Path, rel: str) -> str | None:
     cand = (repo / rel).resolve()
     try:
@@ -232,11 +273,13 @@ def _run_document_job(
     repo: Path,
     mode: str,
     paths: list[str] | None,
+    directory: str | None,
     llm_settings: dict[str, Any],
     llm_chat: Callable[[dict], dict],
 ) -> None:
     try:
         existing = notes_store.load_notes_file(NOTES_PATH)
+        is_update = mode == "update"
         if mode == "selected" and paths:
             targets = [p.replace("\\", "/").lstrip("/") for p in paths if p]
         else:
@@ -244,28 +287,62 @@ def _run_document_job(
             if paths:
                 allow = {p.replace("\\", "/").lstrip("/") for p in paths}
                 targets = [p for p in targets if p in allow]
-        if mode == "missing":
-            targets = [p for p in targets if p not in existing or not (existing.get(p) or {}).get("body")]
+            targets = filter_paths_by_directory(targets, directory)
 
-        _set_job(total=len(targets), done=0, written=0, skipped=0, failed=0, message=f"Documenting {len(targets)} files…")
+        if mode == "missing":
+            targets = [
+                p
+                for p in targets
+                if p not in existing or not (existing.get(p) or {}).get("body")
+            ]
+        elif is_update:
+            targets = [
+                p
+                for p in targets
+                if (existing.get(p) or {}).get("body") and not _note_is_locked(existing.get(p))
+            ]
+        else:
+            # all / selected — never overwrite locked documentation notes
+            targets = [p for p in targets if not _note_is_locked(existing.get(p))]
+
+        verb = "Updating" if is_update else "Documenting"
+        _set_job(
+            total=len(targets),
+            done=0,
+            written=0,
+            skipped=0,
+            failed=0,
+            message=f"{verb} {len(targets)} files…",
+            op="update" if is_update else "document",
+        )
         cfg = backends_config.load_backends().get("document") or {}
         gen_model = (cfg.get("generator_model") or llm_settings.get("model") or "").strip()
         notes = dict(existing)
+        system = _doc_system_prompt(update=is_update)
 
         for rel in targets:
             _set_job(current_path=rel)
-            _log(f"Documenting {rel}")
+            _log(f"{verb} {rel}")
+            if _note_is_locked(notes.get(rel)):
+                _set_job(skipped=_job["skipped"] + 1, done=_job["done"] + 1)
+                _log(f"Skip (locked): {rel}")
+                continue
             text = _read_file(repo, rel)
             if text is None:
                 _set_job(skipped=_job["skipped"] + 1, done=_job["done"] + 1)
                 _log(f"Skip (unreadable): {rel}")
                 continue
-            system = (
-                "You document source files for a codebase graph tool. "
-                "Write concise Markdown: purpose, key exports/symbols, how it fits the module, "
-                "related paths. Use headings and bullets. Do not invent APIs not in the file."
-            )
-            user = f"File path: {rel}\n\n```\n{text}\n```"
+            prev = notes.get(rel) or {}
+            if is_update:
+                user = (
+                    f"File path: {rel}\n\n"
+                    f"## Existing note\n"
+                    f"Title: {prev.get('title') or Path(rel).name}\n\n"
+                    f"{(prev.get('body') or '')[:8000]}\n\n"
+                    f"## Current source\n```\n{text}\n```"
+                )
+            else:
+                user = f"File path: {rel}\n\n```\n{text}\n```"
             try:
                 payload = {
                     **llm_settings,
@@ -297,15 +374,20 @@ def _run_document_job(
                     _log(f"Guardian reject {rel}: {gmsg}")
                     continue
 
+                prev_meta = prev.get("meta") if isinstance(prev.get("meta"), dict) else {}
                 notes[rel] = {
                     "title": title,
                     "body": body,
                     "meta": {
+                        **prev_meta,
                         "source": "llm-document",
+                        "kind": "documentation",
+                        "locked": True,
                         "model": gen_model or llm_settings.get("model"),
                         "guardian": "pass" if cfg.get("guardian_enabled") else "disabled",
                         "guardian_detail": gmsg if cfg.get("guardian_enabled") else None,
                         "at": _utc_now(),
+                        "updated": bool(is_update),
                     },
                 }
                 notes_store.save_notes_with_history(NOTES_PATH, notes, db_path=NOTES_DB_PATH)
@@ -336,19 +418,21 @@ def start_document_job(
     *,
     mode: str = "missing",
     paths: list[str] | None = None,
+    directory: str | None = None,
     llm_settings: dict[str, Any] | None = None,
     llm_chat: Callable[[dict], dict] | None = None,
 ) -> dict[str, Any]:
     if llm_chat is None:
         raise ValueError("llm_chat required")
     settings = llm_settings or {}
+    mode_norm = mode if mode in ("missing", "all", "selected", "update") else "missing"
     with _job_lock:
         if _job.get("running"):
             return {"ok": False, "error": "document job already running", "job": dict(_job)}
         _job.update(
             {
                 "running": True,
-                "op": "document",
+                "op": "update" if mode_norm == "update" else "document",
                 "started_at": _utc_now(),
                 "finished_at": None,
                 "ok": None,
@@ -368,8 +452,9 @@ def start_document_job(
         target=_run_document_job,
         kwargs={
             "repo": repo,
-            "mode": mode if mode in ("missing", "all", "selected") else "missing",
+            "mode": mode_norm,
             "paths": paths,
+            "directory": directory,
             "llm_settings": settings,
             "llm_chat": llm_chat,
         },

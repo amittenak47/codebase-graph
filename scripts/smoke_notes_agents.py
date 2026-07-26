@@ -96,13 +96,21 @@ def phase1() -> None:
         raise SystemExit("No components/ files found in data.json — regenerate against a repo that has components/")
     print(f"Documenting (mocked LLM): {targets}")
 
-    # Drop earlier .cargo smoke note if present
+    # Drop earlier smoke notes so we can re-document cleanly
     notes_path = ROOT / "notes.json"
     notes = notes_store.load_notes_file(notes_path)
+    dirty = False
     if ".cargo/config.toml" in notes:
         del notes[".cargo/config.toml"]
-        notes_store.save_notes_with_history(notes_path, notes, db_path=notes_store.NOTES_DB_PATH)
+        dirty = True
         print("Removed leftover smoke note: .cargo/config.toml")
+    for t in targets:
+        if t in notes:
+            del notes[t]
+            dirty = True
+    if dirty:
+        notes_store.save_notes_with_history(notes_path, notes, db_path=notes_store.NOTES_DB_PATH)
+        print(f"Cleared prior notes for: {targets}")
 
     repo = Path(json.loads((ROOT / "data.json").read_text(encoding="utf-8")).get("root_path") or ROOT)
     if not repo.is_dir():
@@ -127,19 +135,104 @@ def phase1() -> None:
         repo=repo,
         mode="selected",
         paths=targets,
+        directory=None,
         llm_settings={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "model": "mock"},
         llm_chat=fake_llm,
     )
     job = document_notes.job_snapshot()
     print(f"Job result: written={job.get('written')} skipped={job.get('skipped')} failed={job.get('failed')}")
+    if job.get("written") != len(targets):
+        raise SystemExit(f"Expected written={len(targets)}, got {job.get('written')}")
     print(f"LLM calls: {calls}")
     notes = notes_store.load_notes_file(ROOT / "notes.json")
     for t in targets:
         n = notes.get(t) or {}
         meta = n.get("meta") or {}
-        print(f"  note[{t}]: title={n.get('title')!r} source={meta.get('source')} guardian={meta.get('guardian')}")
+        print(
+            f"  note[{t}]: title={n.get('title')!r} source={meta.get('source')} "
+            f"kind={meta.get('kind')} locked={meta.get('locked')} guardian={meta.get('guardian')}"
+        )
         body = (n.get("body") or "")[:120].replace("\n", " ")
         print(f"    body: {body}…")
+        if meta.get("kind") != "documentation" or not meta.get("locked"):
+            raise SystemExit(f"Expected locked documentation meta on {t}")
+
+    # Locked notes must be skipped on a second "all" pass
+    calls.clear()
+    document_notes._set_job(
+        running=True,
+        total=0,
+        done=0,
+        written=0,
+        skipped=0,
+        failed=0,
+        message="demo-locked",
+        log=[],
+        ok=None,
+        error=None,
+        current_path=None,
+        started_at=document_notes._utc_now(),
+        finished_at=None,
+    )
+    document_notes._run_document_job(
+        repo=repo,
+        mode="all",
+        paths=targets,
+        directory=None,
+        llm_settings={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "model": "mock"},
+        llm_chat=fake_llm,
+    )
+    job2 = document_notes.job_snapshot()
+    print(f"Re-document locked: written={job2.get('written')} skipped={job2.get('skipped')} calls={calls}")
+    if job2.get("written"):
+        raise SystemExit("Locked notes should not be overwritten")
+
+    # Unlock one note, then update mode should revise it
+    unlock = targets[0]
+    notes = notes_store.load_notes_file(ROOT / "notes.json")
+    notes[unlock]["meta"]["locked"] = False
+    notes_store.save_notes_with_history(notes_path, notes, db_path=notes_store.NOTES_DB_PATH)
+    calls.clear()
+    document_notes._set_job(
+        running=True,
+        total=0,
+        done=0,
+        written=0,
+        skipped=0,
+        failed=0,
+        message="demo-update",
+        log=[],
+        ok=None,
+        error=None,
+        current_path=None,
+        started_at=document_notes._utc_now(),
+        finished_at=None,
+    )
+    document_notes._run_document_job(
+        repo=repo,
+        mode="update",
+        paths=[unlock],
+        directory=None,
+        llm_settings={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434", "model": "mock"},
+        llm_chat=fake_llm,
+    )
+    job3 = document_notes.job_snapshot()
+    notes = notes_store.load_notes_file(ROOT / "notes.json")
+    meta_u = (notes.get(unlock) or {}).get("meta") or {}
+    print(
+        f"Update after unlock: written={job3.get('written')} locked_again={meta_u.get('locked')} "
+        f"updated={meta_u.get('updated')}"
+    )
+    if not job3.get("written") or not meta_u.get("locked") or not meta_u.get("updated"):
+        raise SystemExit("Update mode should rewrite unlocked note and re-lock it")
+
+    # Directory prefix filter sanity (Servo tree uses components/, not src/)
+    under = document_notes.filter_paths_by_directory(all_files, "components/allocator")
+    print(f"filter components/allocator -> {len(under)} paths (of {len(all_files)})")
+    if not under:
+        raise SystemExit("expected files under components/allocator")
+    if not all(p.startswith("components/allocator/") or p == "components/allocator" for p in under):
+        raise SystemExit("directory filter leaked paths outside prefix")
 
 
 def phase2() -> None:
@@ -189,10 +282,10 @@ def phase2() -> None:
             },
             kind="pr",
         )
-        print("Offline sample payload (what Inspector → GitHub renders):")
+        print("Offline sample payload (what Inspector -> GitHub renders):")
         print(json.dumps({"title": demo["title"], "kind": demo["kind"], "github": {k: demo["github"][k] for k in ("number", "state", "base", "head", "thread", "files")}}, indent=2)[:900])
         br = github_notes.list_branches(ROOT)
-        print(f"Local branches (metadata only): {len(br.get('branches') or [])} — sample {(br.get('branches') or [])[:5]}")
+        print(f"Local branches (metadata only): {len(br.get('branches') or [])} - sample {(br.get('branches') or [])[:5]}")
 
 
 def phase4() -> None:

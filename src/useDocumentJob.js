@@ -48,19 +48,19 @@ export function useDocumentJob() {
     return () => clearInterval(id);
   }, [busy]);
 
-  const runDocument = useCallback(async ({ mode = "missing", paths = null } = {}) => {
+  const runDocument = useCallback(async ({ mode = "missing", paths = null, directory = null } = {}) => {
     setBusy(true);
-    setActionMsg("Starting document job…");
+    setActionMsg(mode === "update" ? "Starting update job…" : "Starting document job…");
     try {
       const llm = loadLlmSettings();
-      const result = await startDocumentNotes({ mode, paths, llm });
+      const result = await startDocumentNotes({ mode, paths, directory, llm });
       if (result.ok === false) {
         setBusy(false);
         setActionMsg(result.error || "Failed to start");
         return result;
       }
       setJob(result.job || null);
-      setActionMsg(result.job?.message || "Documenting…");
+      setActionMsg(result.job?.message || (mode === "update" ? "Updating…" : "Documenting…"));
       if (!result.job?.running) {
         setBusy(false);
       }

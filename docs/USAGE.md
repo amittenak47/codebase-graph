@@ -58,8 +58,21 @@ Hide nodes from the inspector; unhide from the toolbar.
 
 - Path and selection note bodies are **Markdown** (GFM). Use Preview in the Notes tab; Overview renders Markdown too.
 - **Delete** removes the current note (history keeps a copy). History **×** removes only that revision. **⧉** duplicates a revision and saves it as the current note.
-- **Document files…** (Settings → **AI** → Document files, or Command Palette) runs an in-app LLM job over the filesystem tree and writes path notes with `meta.source = "llm-document"`. Scope: missing only or all. Progress appears in the notification bell. Optional **quality gate** (Guardian-compatible) loads rubrics from `GRANITE_GUIDELINES_DIR` or `document.guidelines_dir` (external folder — not shipped in this repo). Local scaffold: `C:\Users\Amit\Models\granite-doc-stack\`.
-- Auto-documented notes show an **Auto-documented** badge in the Notes panel.
+- **Document files…** (Settings → **AI** → Document files, or Command Palette) runs an in-app LLM job over the filesystem tree and writes path notes with `meta.source = "llm-document"`, `meta.kind = "documentation"`, and `meta.locked = true`. Choose **Full workspace** or a **Directory** (relative path, e.g. `src/components`), and an action:
+  - **Document · missing only** — files without notes
+  - **Document · all unlocked** — overwrite notes that are not locked
+  - **Update · existing notes** — second pass: feeds the current note + current source file back to the model (skips locked)
+  Locked notes are always skipped by Document/Update. Unlock in the Notes panel to edit or re-run. Progress appears in the notification bell. Optional **quality gate** (Guardian-compatible) loads rubrics from `GRANITE_GUIDELINES_DIR` or `document.guidelines_dir` (external folder — not shipped in this repo). Local scaffold: `C:\Users\Amit\Models\granite-doc-stack\`.
+- Auto-documented notes show a **Documentation · Locked** badge in the Notes panel (read-only until Unlock).
+
+### Small-folder document test
+
+1. Focus a folder in the graph (e.g. `src/components`) or type that path under Settings → **AI** → Document files → **Directory…**.
+2. Action: **Document · missing only** → **Document files…**. Watch the notification bell.
+3. Open a documented file → Notes: badge **Documentation · Locked**, body preview-only.
+4. **Unlock** → edit if needed → **Lock** again (or leave unlocked).
+5. Change the source file, then run **Update · existing notes** on the same directory — unlocked notes revise; locked ones are skipped.
+6. Smoke (mocked LLM): `python scripts/smoke_notes_agents.py` (phase 1 covers selected-folder document + lock meta).
 
 ## GitHub knowledge
 
@@ -106,4 +119,4 @@ The bell next to Settings collects toasts, CRG Build / Update / Embed progress, 
 
 ## AI chat
 
-Settings → **AI** → Chat provider: OpenAI-compatible or Ollama (frontier + local model presets). Keys stay in the browser; requests go through the local Python server. Optional LangSmith tracing is under Settings → **Knowledge** (see Chat import & traces).
+Settings → **AI** → Chat provider: OpenAI or Ollama (frontier + local model presets). Keys stay in the browser; requests go through the local Python server. Optional LangSmith tracing is under Settings → **Knowledge** (see Chat import & traces).

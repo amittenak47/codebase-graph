@@ -572,10 +572,12 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   z-index: 4;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-start;
   gap: 8px;
-  width: min(360px, calc(100% - 200px));
-  max-width: 380px;
+  /* Fixed tools tray footprint — does not reflow with pane resize. */
+  width: 230px;
+  min-width: 230px;
+  max-width: 230px;
   pointer-events: none;
 }
 
@@ -587,13 +589,16 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   display: flex;
   flex-direction: column;
   gap: 0;
+  width: 230px;
+  min-width: 230px;
+  max-width: 230px;
+  box-sizing: border-box;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(10px);
   box-shadow: var(--shadow);
   overflow: hidden;
-  max-width: 100%;
 }
 
 .gv-tools-tray-head {
@@ -629,6 +634,7 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   font-size: 11px;
   font-weight: 650;
   line-height: 1;
+  white-space: nowrap;
 }
 
 .gv-tools-fold:hover {
@@ -646,8 +652,11 @@ html[data-theme="light"] .theme-toggle .icon-moon {
 .gv-tools-tray-body {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   padding: 8px;
+  width: 100%;
+  box-sizing: border-box;
   border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
 }
 
@@ -694,28 +703,38 @@ html[data-theme="light"] .theme-toggle .icon-moon {
 
 .gv-tools-tray-body .graph-nav-sep {
   align-self: stretch;
-  min-height: 20px;
-  margin: 4px 4px;
+  width: 1px;
+  min-height: 16px;
+  margin: 4px 3px;
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  flex: 0 0 1px;
 }
 
 .gv-tools-tray-body .gv-toolbar {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-wrap: nowrap;
   width: 100%;
-  max-width: 100%;
   box-sizing: border-box;
 }
 
-.gv-tools-tray-body .gv-toolbar-view {
-  justify-content: center;
+.gv-tools-tray-body .gv-toolbar-main .gv-tool-group-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  width: 100%;
+  flex-wrap: nowrap;
 }
 
-.gv-tools-tray-body .gv-toolbar-view .gv-tool-group {
-  width: 100%;
-  justify-content: space-between;
+.gv-tools-tray-body .gv-toolbar-main .gv-tool-group-main > .gv-tool-btn--icon {
+  flex: 0 0 28px;
+}
+
+.gv-tools-tray-body .gv-toolbar-main .gv-tool-group-selection {
+  gap: 4px;
 }
 
 .gv-tools-row {
@@ -752,6 +771,11 @@ html[data-theme="light"] .theme-toggle .icon-moon {
 
 .gv-tools-tray-body .gv-tool-btn--icon svg {
   display: block;
+}
+
+.gv-tools-tray-body .gv-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .gv-layout-fold {
@@ -791,6 +815,8 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   flex-direction: column;
   gap: 0;
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   animation: gv-layout-panel-in 0.16s ease-out;
@@ -824,9 +850,9 @@ html[data-theme="light"] .theme-toggle .icon-moon {
 
 .gv-layout-panel .gv-inline {
   display: grid;
-  grid-template-columns: 4.75rem minmax(0, 1fr) 2.25rem;
+  grid-template-columns: 3.75rem minmax(0, 1fr) 1.75rem;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   padding: 6px 0;
   font-size: 11px;
@@ -894,17 +920,31 @@ html[data-theme="light"] .theme-toggle .icon-moon {
 }
 
 .gv-layout-panel-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+  gap: 6px;
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .gv-layout-panel-foot .gv-tool-btn {
-  min-height: 26px;
+  min-width: 0;
+  min-height: 28px;
+  height: 28px;
+  width: 100%;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  justify-content: center;
+  box-sizing: border-box;
 }
 
 .graph-chrome-row {
@@ -927,6 +967,7 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   align-items: center;
   gap: 8px;
   max-width: min(360px, 42vw);
+  min-width: 0;
   padding: 6px 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -936,6 +977,7 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   color: var(--ink-secondary);
   font-size: 12px;
   line-height: 1.2;
+  box-sizing: border-box;
 }
 
 .gv-focus-chip-icon {
@@ -945,7 +987,18 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   flex: 0 0 auto;
 }
 
+.gv-focus-chip-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .gv-focus-chip-name {
+  display: block;
+  max-width: 100%;
   font-size: 12px;
   font-weight: 700;
   color: var(--ink);
@@ -955,9 +1008,13 @@ html[data-theme="light"] .theme-toggle .icon-moon {
 }
 
 .gv-focus-chip-meta {
+  display: block;
+  max-width: 100%;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -6706,6 +6763,7 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
 .gv-legend {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 10px;
   padding: 6px 10px;
   border-radius: 999px;
@@ -6718,6 +6776,7 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   font-weight: 600;
   line-height: 1;
   pointer-events: none;
+  white-space: nowrap;
 }
 
 .gv-legend-item {
@@ -6764,48 +6823,76 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   backdrop-filter: blur(8px);
-  z-index: 6;
+  z-index: 5;
   overflow: hidden;
   pointer-events: none;
 }
 
-/* Narrow graph pane: chrome was overlapping (tools + focus chip + 200px minimap). */
-@container graph-stage (max-width: 720px) {
-  .gv-minimap {
-    display: none;
-  }
-
-  .graph-chrome {
-    width: calc(100% - 24px);
-    max-width: none;
-  }
-
-  .gv-top-center {
-    display: none;
-  }
-
-  .gv-layout-panel-zoom {
-    width: 100%;
-    justify-content: center;
-  }
+/* Tools tray stays top-left. Focus/legend + minimap drop to bottom-left when crowded. */
+.canvas-wrap.is-chrome-stack .graph-chrome {
+  top: 12px;
+  bottom: auto;
+  left: 12px;
 }
 
-@container graph-stage (max-width: 480px) {
-  .gv-tools-tray-body .gv-nav-btn.gv-nav-select,
-  .gv-tools-tray-body .graph-nav-sep--select {
-    display: none;
-  }
+.canvas-wrap.is-chrome-stack.is-structural .graph-chrome {
+  top: 56px;
+}
 
-  .gv-tools-tray-body .gv-nav-btn span:not(.graph-select-count),
-  .gv-tools-tray-body .gv-tool-btn:not(.gv-tool-btn--icon) {
-    font-size: 10px;
-    padding: 4px 6px;
-  }
+.canvas-wrap.is-chrome-stack .gv-top-center {
+  left: 12px;
+  right: auto;
+  top: auto;
+  bottom: var(--gv-focus-stack-bottom, 130px);
+  transform: none;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 230px;
+  width: 230px;
+  gap: 6px;
+}
 
-  .gv-tools-tray-body .gv-zoom-label {
-    min-width: 2.2rem;
-    font-size: 10px;
-  }
+.canvas-wrap.is-chrome-stack .gv-top-center .gv-focus-chip {
+  width: 100%;
+  max-width: 100%;
+  border-radius: 10px;
+}
+
+.canvas-wrap.is-chrome-stack .gv-legend {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.canvas-wrap.is-chrome-stack .gv-legend-item {
+  flex: 0 0 auto;
+  gap: 5px;
+}
+
+.canvas-wrap.is-chrome-stack .gv-legend-sep {
+  flex: 0 0 1px;
+}
+
+.canvas-wrap.is-chrome-stack .gv-minimap {
+  top: auto;
+  bottom: var(--gv-minimap-stack-bottom, 48px);
+  left: 12px;
+  right: auto;
+  display: block;
+  width: 210px;
+  height: 100px;
+  z-index: 4;
+}
+
+/* Too narrow for fixed bottom chrome — hide it; tools tray stays fixed top-left. */
+.canvas-wrap.is-chrome-narrow .gv-top-center,
+.canvas-wrap.is-chrome-narrow .gv-minimap {
+  display: none;
 }
 
 .gv-bottom-chrome {
@@ -7306,6 +7393,12 @@ html:not([data-theme="light"]):not([data-theme]) .btn-primary {
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 4px;
+}
+
+.notes-source-badge.is-locked {
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
 }
 
 .gh-panel {

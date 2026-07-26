@@ -70,6 +70,10 @@ export default function NotesPanel({
   );
   const filePath = kind === "file" ? path : null;
   const hasCurrentNote = Boolean(pathNote) || Boolean(title.trim() || body.trim());
+  const noteMeta = pathNote?.meta || notes[key]?.meta || {};
+  const isDocNote =
+    noteMeta.source === "llm-document" || noteMeta.kind === "documentation";
+  const isLocked = Boolean(noteMeta.locked);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -114,7 +118,33 @@ export default function NotesPanel({
     onNotesChange?.(next);
   }
 
+  async function handleToggleLock() {
+    const prev = notes[key];
+    if (!prev) return;
+    const nextMeta = { ...(prev.meta || {}), locked: !isLocked };
+    if (isDocNote) nextMeta.kind = nextMeta.kind || "documentation";
+    const next = {
+      ...notes,
+      [key]: { ...prev, meta: nextMeta },
+    };
+    setSaving(true);
+    setNoteStatus(isLocked ? "Unlocking…" : "Locking…");
+    try {
+      await persistNotes(next);
+      dirtyRef.current = false;
+      setNoteStatus(isLocked ? "Unlocked — you can edit" : "Locked — read-only until unlock");
+    } catch (err) {
+      setNoteStatus(err.message || String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSavePathNote() {
+    if (isLocked) {
+      setNoteStatus("Unlock the note before editing");
+      return;
+    }
     const next = { ...notes };
     if (!title.trim() && !body.trim()) delete next[key];
     else {
@@ -140,7 +170,7 @@ export default function NotesPanel({
   }
 
   async function handleDeletePathNote() {
-    if (!hasCurrentNote) return;
+    if (!hasCurrentNote || isLocked) return;
     if (!pendingDeletePath) {
       setPendingDeletePath(true);
       setNoteStatus("Confirm delete — current note (history keeps a copy)");
@@ -213,6 +243,10 @@ export default function NotesPanel({
   }
 
   async function handleRestore(revId) {
+    if (isLocked) {
+      setNoteStatus("Unlock the note before restoring history");
+      return;
+    }
     setSaving(true);
     setNoteStatus("Restoring…");
     try {
@@ -232,6 +266,10 @@ export default function NotesPanel({
   }
 
   async function handleDuplicate(rev) {
+    if (isLocked) {
+      setNoteStatus("Unlock the note before duplicating into the editor");
+      return;
+    }
     const note = rev?.note || {};
     const baseTitle = (note.title || rev.title || "").trim();
     const nextTitle = baseTitle.endsWith(" (copy)")
@@ -262,6 +300,10 @@ export default function NotesPanel({
   }
 
   function loadIntoEditor(rev) {
+    if (isLocked) {
+      setNoteStatus("Unlock the note before loading history into the editor");
+      return;
+    }
     const note = rev?.note || {};
     const baseTitle = (note.title || rev.title || "").trim();
     dirtyRef.current = true;
@@ -302,10 +344,15 @@ export default function NotesPanel({
       <p className="section-label">
         <SettingsTip text={pathNoteTip}>Path note</SettingsTip>
       </p>
-      {(pathNote?.meta?.source || notes[key]?.meta?.source) === "llm-document" ? (
-        <p className="notes-source-badge" title={notes[key]?.meta?.model || ""}>
-          Auto-documented
-          {notes[key]?.meta?.guardian === "pass" ? " · Guardian pass" : ""}
+      {(isDocNote || isLocked) ? (
+        <p
+          className={`notes-source-badge${isLocked ? " is-locked" : ""}`}
+          title={noteMeta.model || ""}
+        >
+          {isDocNote ? "Documentation" : "Note"}
+          {isLocked ? " · Locked" : ""}
+          {noteMeta.guardian === "pass" ? " · Guardian pass" : ""}
+          {noteMeta.updated ? " · Updated" : ""}
         </p>
       ) : null}
       <label className="field">
@@ -313,24 +360,33 @@ export default function NotesPanel({
         <input
           value={title}
           onChange={(e) => {
+            if (isLocked) return;
             dirtyRef.current = true;
             setTitle(e.target.value);
             setNoteStatus("");
           }}
           placeholder={placeholders.title}
+          readOnly={isLocked}
+          disabled={isLocked}
         />
       </label>
       <div className="notes-body-tools">
         <span className="muted">Body</span>
-        <button
-          type="button"
-          className={`btn btn-ghost btn-sm${showPreview ? " is-active" : ""}`}
-          onClick={() => setShowPreview((v) => !v)}
-        >
-          {showPreview ? "Edit" : "Preview"}
-        </button>
+        {!isLocked ? (
+          <button
+            type="button"
+            className={`btn btn-ghost btn-sm${showPreview ? " is-active" : ""}`}
+            onClick={() => setShowPreview((v) => !v)}
+          >
+            {showPreview ? "Edit" : "Preview"}
+          </button>
+        ) : (
+          <span className="muted" style={{ fontSize: 11 }}>
+            Locked · preview only
+          </span>
+        )}
       </div>
-      {showPreview ? (
+      {showPreview || isLocked ? (
         <MarkdownBody source={body} className="notes-md-preview" />
       ) : (
         <label className="field">
@@ -348,23 +404,42 @@ export default function NotesPanel({
         </label>
       )}
       <div className="btn-row">
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={handleSavePathNote}
-          disabled={saving}
-        >
-          {saving ? "Saving…" : "Save path note"}
-        </button>
+        {!isLocked ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleSavePathNote}
+            disabled={saving}
+          >
+            {saving ? "Saving…" : "Save path note"}
+          </button>
+        ) : null}
+        {hasCurrentNote ? (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleToggleLock}
+            disabled={saving}
+            title={
+              isLocked
+                ? "Allow editing this documentation note"
+                : "Lock so Document/Update jobs and edits cannot overwrite"
+            }
+          >
+            {isLocked ? "Unlock" : "Lock"}
+          </button>
+        ) : null}
         <button
           type="button"
           className={`btn btn-secondary${pendingDeletePath ? " is-confirm-delete" : ""}`}
           onClick={handleDeletePathNote}
-          disabled={saving || !hasCurrentNote}
+          disabled={saving || !hasCurrentNote || isLocked}
           title={
-            pendingDeletePath
-              ? "Click again to confirm delete"
-              : "Delete current path note (keeps history)"
+            isLocked
+              ? "Unlock before deleting"
+              : pendingDeletePath
+                ? "Click again to confirm delete"
+                : "Delete current path note (keeps history)"
           }
         >
           {pendingDeletePath ? "Confirm delete" : "Delete"}
@@ -511,7 +586,8 @@ export default function NotesPanel({
                           type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={() => loadIntoEditor(rev)}
-                          disabled={saving}
+                          disabled={saving || isLocked}
+                          title={isLocked ? "Unlock before loading into editor" : undefined}
                         >
                           Load into editor
                         </button>
@@ -519,7 +595,8 @@ export default function NotesPanel({
                           type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => handleDuplicate(rev)}
-                          disabled={saving}
+                          disabled={saving || isLocked}
+                          title={isLocked ? "Unlock before duplicating" : undefined}
                         >
                           Duplicate
                         </button>
@@ -527,7 +604,8 @@ export default function NotesPanel({
                           type="button"
                           className="btn btn-primary btn-sm"
                           onClick={() => handleRestore(rev.id)}
-                          disabled={saving}
+                          disabled={saving || isLocked}
+                          title={isLocked ? "Unlock before restoring" : undefined}
                         >
                           Restore as current
                         </button>

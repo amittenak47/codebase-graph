@@ -197,6 +197,7 @@ function chromeInsets(wrapEl) {
   if (!wrapEl) return fallback;
   const wr = wrapEl.getBoundingClientRect();
   if (wr.width < 48 || wr.height < 48) return fallback;
+  const stacked = wrapEl.classList.contains("is-chrome-stack");
   let left = 20;
   let right = 20;
   let top = 16;
@@ -207,16 +208,33 @@ function chromeInsets(wrapEl) {
   const bottomEl = wrapEl.querySelector(".gv-bottom-chrome");
   if (leftEl) {
     const r = leftEl.getBoundingClientRect();
-    if (r.width > 0) left = Math.max(left, r.right - wr.left + 14);
+    if (r.width > 0) {
+      left = Math.max(left, r.right - wr.left + 14);
+      top = Math.max(top, r.bottom - wr.top + 10);
+    }
   }
   if (centerEl) {
     const r = centerEl.getBoundingClientRect();
-    if (r.height > 0) top = Math.max(top, r.bottom - wr.top + 10);
+    if (r.height > 0) {
+      if (stacked) {
+        left = Math.max(left, r.right - wr.left + 14);
+        bottom = Math.max(bottom, wr.bottom - r.top + 10);
+      } else {
+        top = Math.max(top, r.bottom - wr.top + 10);
+      }
+    }
   }
   if (minimapEl) {
     const r = minimapEl.getBoundingClientRect();
-    if (r.width > 0) right = Math.max(right, wr.right - r.left + 14);
-    if (r.height > 0) top = Math.max(top, r.bottom - wr.top + 10);
+    if (r.width > 0 && getComputedStyle(minimapEl).display !== "none") {
+      if (stacked) {
+        left = Math.max(left, r.right - wr.left + 14);
+        bottom = Math.max(bottom, wr.bottom - r.top + 10);
+      } else {
+        right = Math.max(right, wr.right - r.left + 14);
+        top = Math.max(top, r.bottom - wr.top + 10);
+      }
+    }
   }
   if (bottomEl) {
     const r = bottomEl.getBoundingClientRect();
@@ -428,6 +446,8 @@ export default function GraphView({
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [toolsExpanded, setToolsExpanded] = useState(true);
+  const [chromeStack, setChromeStack] = useState(false);
+  const [chromeNarrow, setChromeNarrow] = useState(false);
   const [hoveredPath, setHoveredPath] = useState(null);
   const graphSearchRef = useRef(null);
   const marqueeRef = useRef(null);
@@ -594,6 +614,53 @@ export default function GraphView({
       y: (clientY - rect.top - p.y) / z,
     };
   }
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return undefined;
+
+    const syncChromeStack = () => {
+      const left = wrap.querySelector(".graph-chrome");
+      const bottomEl = wrap.querySelector(".gv-bottom-chrome");
+      const wr = wrap.getBoundingClientRect();
+      if (!left || wr.width < 40) return;
+
+      // Side-by-side footprint (stable; ignore current stack layout).
+      const leftW = 230;
+      const centerW = 340; // focus chip + legend in a row
+      const miniW = 220;
+      const narrow = wr.width < 248; // can't fit fixed 230px overlays without crushing
+      const stack = !narrow && leftW + centerW + miniW + 56 > wr.width;
+
+      setChromeNarrow(narrow);
+      setChromeStack(stack);
+      if (stack) {
+        const bottomPad = bottomEl
+          ? Math.round(bottomEl.getBoundingClientRect().height + 16)
+          : 48;
+        // Minimap sits on the bottom; focus/legend stack above it.
+        const miniH = 100 + 20; // height + padding
+        wrap.style.setProperty("--gv-minimap-stack-bottom", `${bottomPad}px`);
+        wrap.style.setProperty("--gv-focus-stack-bottom", `${bottomPad + miniH + 8}px`);
+        wrap.style.removeProperty("--gv-chrome-stack-bottom");
+        wrap.style.removeProperty("--gv-chrome-stack-top");
+        wrap.style.removeProperty("--gv-minimap-stack-top");
+      } else {
+        wrap.style.removeProperty("--gv-chrome-stack-bottom");
+        wrap.style.removeProperty("--gv-focus-stack-bottom");
+        wrap.style.removeProperty("--gv-minimap-stack-bottom");
+        wrap.style.removeProperty("--gv-chrome-stack-top");
+        wrap.style.removeProperty("--gv-minimap-stack-top");
+      }
+    };
+
+    syncChromeStack();
+    const ro = new ResizeObserver(() => syncChromeStack());
+    ro.observe(wrap);
+    const left = wrap.querySelector(".graph-chrome");
+    if (left) ro.observe(left);
+    return () => ro.disconnect();
+  }, [toolsExpanded, layoutOpen, focusPath, maxDepthBelow, displayNodes.length]);
 
   function pathsInMarquee(box) {
     if (!box) return [];
@@ -1373,7 +1440,7 @@ export default function GraphView({
 
   return (
     <div
-      className={`canvas-wrap${selectMode ? " is-selecting" : ""}${inStructuralMode ? " is-structural" : ""}${structuralLoading ? " is-structural-loading" : ""}`}
+      className={`canvas-wrap${selectMode ? " is-selecting" : ""}${inStructuralMode ? " is-structural" : ""}${structuralLoading ? " is-structural-loading" : ""}${chromeStack ? " is-chrome-stack" : ""}${chromeNarrow ? " is-chrome-narrow" : ""}`}
       ref={wrapRef}
     >
       {inStructuralMode ? (
@@ -1461,62 +1528,39 @@ export default function GraphView({
           </div>
           {toolsExpanded ? (
             <div className="gv-tools-tray-body">
-              <div className="graph-select-bar" aria-label="Navigate and select">
-                <button
-                  type="button"
-                  className="gv-nav-btn gv-nav-btn--icon"
-                  disabled={!focusPath}
-                  onClick={() => onFocus(parentPath(focusPath) ?? "")}
-                  title="Focus parent directory"
-                  aria-label="Up"
-                >
-                  <GvIconUp />
-                </button>
-                <button
-                  type="button"
-                  className="gv-nav-btn gv-nav-btn--icon"
-                  onClick={() => onFocusRoot?.()}
-                  title="Focus repository root"
-                  aria-label="Root"
-                >
-                  <GvIconHome />
-                </button>
-                <span className="graph-nav-sep graph-nav-sep--select" aria-hidden="true" />
-                <button
-                  type="button"
-                  className={`gv-nav-btn gv-nav-btn--icon gv-nav-select${selectMode ? " is-active" : ""}`}
-                  onClick={() => setSelectMode((v) => !v)}
-                  title="Drag a box to select nodes (or hold Shift while dragging)"
-                  aria-pressed={selectMode}
-                  aria-label="Select"
-                >
-                  <GvIconSelect />
-                </button>
-                {multiSelected.size > 0 && (
-                  <>
-                    <span className="graph-select-count">{multiSelected.size}</span>
-                    <button type="button" className="gv-nav-btn is-active" onClick={hideMultiSelected} title="Hide selected (H)">
-                      Hide
-                    </button>
-                    <button type="button" className="gv-nav-btn" onClick={() => setMultiSelected(new Set())}>
-                      Clear
-                    </button>
-                  </>
-                )}
-                {hiddenList.length > 0 && (
+              <div className="gv-toolbar gv-toolbar-main" role="toolbar" aria-label="Graph tools">
+                <div className="gv-tool-group gv-tool-group-main">
                   <button
                     type="button"
-                    className={`gv-nav-btn${hiddenOpen ? " is-active" : ""}`}
-                    onClick={() => setHiddenOpen((v) => !v)}
-                    aria-expanded={hiddenOpen}
-                    title="Show hidden nodes"
+                    className={`gv-tool-btn gv-tool-btn--icon gv-nav-select${selectMode ? " is-active" : ""}`}
+                    onClick={() => setSelectMode((v) => !v)}
+                    title="Drag a box to select nodes (or hold Shift while dragging)"
+                    aria-pressed={selectMode}
+                    aria-label="Select"
                   >
-                    Hidden ({hiddenList.length})
+                    <GvIconSelect />
                   </button>
-                )}
-              </div>
-              <div className="gv-toolbar gv-toolbar-view" role="toolbar" aria-label="Graph view">
-                <div className="gv-tool-group">
+                  <span className="graph-nav-sep graph-nav-sep--select" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="gv-tool-btn gv-tool-btn--icon"
+                    disabled={!focusPath}
+                    onClick={() => onFocus(parentPath(focusPath) ?? "")}
+                    title="Focus parent directory"
+                    aria-label="Up"
+                  >
+                    <GvIconUp />
+                  </button>
+                  <button
+                    type="button"
+                    className="gv-tool-btn gv-tool-btn--icon"
+                    onClick={() => onFocusRoot?.()}
+                    title="Focus repository root"
+                    aria-label="Root"
+                  >
+                    <GvIconHome />
+                  </button>
+                  <span className="graph-nav-sep" aria-hidden="true" />
                   <button
                     type="button"
                     className={`gv-tool-btn gv-tool-btn--icon${packToFrame ? " is-active" : ""}`}
@@ -1554,6 +1598,28 @@ export default function GraphView({
                     <GvIconWindow />
                   </button>
                 </div>
+                {multiSelected.size > 0 && (
+                  <div className="gv-tool-group gv-tool-group-selection">
+                    <span className="graph-select-count">{multiSelected.size}</span>
+                    <button type="button" className="gv-tool-btn is-active" onClick={hideMultiSelected} title="Hide selected (H)">
+                      Hide
+                    </button>
+                    <button type="button" className="gv-tool-btn" onClick={() => setMultiSelected(new Set())}>
+                      Clear
+                    </button>
+                  </div>
+                )}
+                {hiddenList.length > 0 && (
+                  <button
+                    type="button"
+                    className={`gv-tool-btn${hiddenOpen ? " is-active" : ""}`}
+                    onClick={() => setHiddenOpen((v) => !v)}
+                    aria-expanded={hiddenOpen}
+                    title="Show hidden nodes"
+                  >
+                    Hidden ({hiddenList.length})
+                  </button>
+                )}
               </div>
               <div className="gv-tools-row gv-tools-row-layout">
                 <button
@@ -1571,7 +1637,6 @@ export default function GraphView({
                 <div className="gv-layout-panel" role="region" aria-label="Layout">
                   <div className="gv-layout-panel-head">
                     <strong>Layout</strong>
-                    <span className="ov-muted">tree spacing</span>
                   </div>
                   <label className="gv-inline" title="Horizontal spacing">
                     <span>Stretch</span>
@@ -1645,7 +1710,7 @@ export default function GraphView({
                     </button>
                     <button
                       type="button"
-                      className="gv-link-btn"
+                      className="gv-tool-btn"
                       onClick={() => {
                         if (packToFrame) onPackToFrameChange?.(false);
                         if (fitToWindow) onFitToWindowChange?.(false);
@@ -1658,6 +1723,7 @@ export default function GraphView({
                           applyFit(true, "legible", { forceLayout: true });
                         }
                       }}
+                      title="Reset layout spacing and camera"
                     >
                       Reset
                     </button>
@@ -1976,11 +2042,13 @@ export default function GraphView({
               <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
             </svg>
           </span>
-          <strong className="gv-focus-chip-name">
-            {focusPath ? focusPath.split("/").filter(Boolean).pop() : rootName}
-          </strong>
-          <span className="gv-focus-chip-meta">
-            {displayNodes.filter((n) => n.role !== "exit").length} nodes · depth {maxDepthBelow}
+          <span className="gv-focus-chip-text">
+            <strong className="gv-focus-chip-name">
+              {focusPath ? focusPath.split("/").filter(Boolean).pop() : rootName}
+            </strong>
+            <span className="gv-focus-chip-meta">
+              {displayNodes.filter((n) => n.role !== "exit").length} nodes · depth {maxDepthBelow}
+            </span>
           </span>
         </div>
         <div className="gv-legend" aria-hidden="true">

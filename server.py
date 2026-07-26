@@ -640,6 +640,9 @@ class Handler(BaseHTTPRequestHandler):
             paths = payload.get("paths")
             if paths is not None and not isinstance(paths, list):
                 return json_response(self, 400, {"error": "paths must be an array"})
+            directory = payload.get("directory")
+            if directory is not None and not isinstance(directory, str):
+                return json_response(self, 400, {"error": "directory must be a string"})
             llm = payload.get("llm") if isinstance(payload.get("llm"), dict) else {}
             # Prefer client LLM settings; fill model from backends.document if empty
             doc_cfg = backends_config.load_backends().get("document") or {}
@@ -650,6 +653,7 @@ class Handler(BaseHTTPRequestHandler):
                     ROOT,
                     mode=mode,
                     paths=[str(p) for p in paths] if paths else None,
+                    directory=directory.strip() if isinstance(directory, str) and directory.strip() else None,
                     llm_settings=llm,
                     llm_chat=proxy_llm_chat,
                 )

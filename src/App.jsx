@@ -900,10 +900,29 @@ export default function App() {
       },
       {
         id: "document-all",
-        label: "Document all files (LLM)",
+        label: "Document all unlocked (LLM)",
         keywords: "document notes llm all overwrite",
         run: () => {
           documentJob.runDocument({ mode: "all" }).catch(() => {});
+        },
+      },
+      {
+        id: "document-update",
+        label: "Update existing documentation notes (LLM)",
+        keywords: "update notes llm document revise",
+        run: () => {
+          documentJob.runDocument({ mode: "update" }).catch(() => {});
+        },
+      },
+      {
+        id: "document-focus",
+        label: focusPath
+          ? `Document missing under ${focusPath}`
+          : "Document missing under focus folder",
+        keywords: "document directory folder focus llm",
+        run: () => {
+          if (!focusPath) return;
+          documentJob.runDocument({ mode: "missing", directory: focusPath }).catch(() => {});
         },
       },
       {
@@ -982,7 +1001,7 @@ export default function App() {
         run: () => dockGraphToWorkspace(),
       },
     ],
-    [onFocusRoot, dockGraphToWorkspace, documentJob.runDocument]
+    [onFocusRoot, dockGraphToWorkspace, documentJob.runDocument, focusPath]
   );
 
   const focusSegs = segmentsFromPath(focusPath);
@@ -1254,6 +1273,7 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         crgJob={crgJob}
         documentJob={documentJob}
+        focusPath={focusPath}
         onNotesChange={setNotes}
         onChatsChange={setChats}
         onSaved={({ ui }) => {

@@ -297,11 +297,16 @@ export async function fetchCrgTrace(symbol) {
   return payload;
 }
 
-export async function startDocumentNotes({ mode = "missing", paths = null, llm = null } = {}) {
+export async function startDocumentNotes({
+  mode = "missing",
+  paths = null,
+  directory = null,
+  llm = null,
+} = {}) {
   const r = await fetch("/api/notes/document", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode, paths, llm }),
+    body: JSON.stringify({ mode, paths, directory, llm }),
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Document notes failed (${r.status})`);
