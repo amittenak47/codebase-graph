@@ -5,6 +5,7 @@ notes.db
 notes.db-wal
 notes.db-shm
 chats.json
+chats.json.bak
 __pycache__/
 *.pyc
 .DS_Store
