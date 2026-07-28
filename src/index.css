@@ -1903,6 +1903,19 @@ html[data-theme="light"] .theme-toggle .icon-moon {
   overflow: auto;
 }
 
+/* Path-note body: give locked/preview docs room to read */
+.notes-panel > .notes-md-preview {
+  min-height: 280px;
+  max-height: min(55vh, 560px);
+}
+
+.notes-body-textarea {
+  min-height: 280px;
+  max-height: min(55vh, 560px);
+  resize: vertical;
+  field-sizing: fixed;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

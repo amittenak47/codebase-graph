@@ -22,13 +22,48 @@ DATA_PATH = TOOL_DIR / "data.json"
 NOTES_PATH = TOOL_DIR / "notes.json"
 NOTES_DB_PATH = notes_store.NOTES_DB_PATH
 
-MAX_FILE_CHARS = 24_000
+MAX_FILE_CHARS = 100_000
+# Hard ceiling for reading from disk (source files; fixtures are filtered out earlier).
+MAX_FILE_BYTES = 2_500_000
 BINARY_EXTS = frozenset(
     {
-        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif",
+        # images / fonts / icons
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "svg", "avif",
+        "woff", "woff2", "ttf", "otf", "eot", "ttc",
+        # archives / binaries
         "pdf", "zip", "gz", "tar", "7z", "rar", "exe", "dll", "so", "dylib",
-        "wasm", "woff", "woff2", "ttf", "eot", "mp3", "mp4", "webm", "ogg",
-        "pyc", "pyo", "class", "o", "a", "lib", "bin", "dat",
+        "wasm", "jar", "war", "class", "o", "a", "lib", "bin", "dat", "pdb",
+        "pyc", "pyo",
+        # audio / video / capture
+        "mp3", "mp4", "webm", "ogg", "wav", "aif", "aiff", "au", "mid", "midi",
+        "avi", "mov", "mkv", "flac", "m4a", "h264", "h265", "pcap",
+        # DB / opaque blobs / maps
+        "db", "sqlite", "sqlite3", "fstmap",
+    }
+)
+# Path fragments that are never useful as LLM documentation targets.
+SKIP_PATH_PARTS = (
+    "/.code-review-graph/",
+    "/parsable_mime/",
+    "/gradle/wrapper/",
+    "/blink_perf_tests/",
+    "/node_modules/",
+    "/.git/",
+    "/dejavu-fonts-",
+)
+SKIP_PATH_PREFIXES = (
+    ".code-review-graph/",
+)
+SKIP_PATH_SUFFIXES = (
+    "/hsts_preload.fstmap",
+    "/perf-rainbow.html",
+    "/perf-rainbow-hard.html",
+    "/gradle-wrapper.jar",
+)
+SKIP_BASENAMES = frozenset(
+    {
+        "gradle-wrapper.jar",
+        "hsts_preload.fstmap",
     }
 )
 
@@ -121,6 +156,40 @@ def _walk_tree(node: dict[str, Any], prefix: str, out: list[str]) -> None:
             out.append(child_base)
 
 
+def _path_ext(rel: str) -> str:
+    name = Path(rel.replace("\\", "/")).name
+    if "." not in name:
+        return ""
+    return name.rsplit(".", 1)[-1].lower()
+
+
+def should_document_path(rel: str) -> bool:
+    """False for binaries, media, DBs, and known non-source fixtures."""
+    p = (rel or "").replace("\\", "/").lstrip("/")
+    if not p:
+        return False
+    low = f"/{p.lower()}"
+    for part in SKIP_PATH_PARTS:
+        if part in low:
+            return False
+    for pref in SKIP_PATH_PREFIXES:
+        if p.lower().startswith(pref):
+            return False
+    for suf in SKIP_PATH_SUFFIXES:
+        if low.endswith(suf):
+            return False
+    name = Path(p).name.lower()
+    if name in SKIP_BASENAMES:
+        return False
+    ext = _path_ext(p)
+    if ext in BINARY_EXTS:
+        return False
+    # Extension-less blobs under test resource trees (e.g. gif/test87a, binary_file).
+    if not ext and ("/tests/" in low or "/resources/" in low or "/support/" in low):
+        return False
+    return True
+
+
 def list_file_paths_from_data(directory: str | None = None) -> list[str]:
     """List text file paths from data.json (full tree; optional directory prefix)."""
     if not DATA_PATH.is_file():
@@ -153,8 +222,7 @@ def list_file_paths_from_data(directory: str | None = None) -> list[str]:
             continue
         if prefix and not (p == prefix or p.startswith(prefix + "/")):
             continue
-        ext = p.rsplit(".", 1)[-1].lower() if "." in Path(p).name else ""
-        if ext in BINARY_EXTS:
+        if not should_document_path(p):
             continue
         seen.add(p)
         files.append(p)
@@ -203,6 +271,8 @@ def _doc_system_prompt(*, update: bool) -> str:
 
 
 def _read_file(repo: Path, rel: str) -> str | None:
+    if not should_document_path(rel):
+        return None
     cand = (repo / rel).resolve()
     try:
         cand.relative_to(repo.resolve())
@@ -211,10 +281,13 @@ def _read_file(repo: Path, rel: str) -> str | None:
     if not cand.is_file():
         return None
     try:
-        if cand.stat().st_size > 1_500_000:
+        size = cand.stat().st_size
+        if size <= 0 or size > MAX_FILE_BYTES:
             return None
         text = cand.read_text(encoding="utf-8", errors="replace")
     except OSError:
+        return None
+    if not text.strip():
         return None
     if "\0" in text[:4096]:
         return None
@@ -307,6 +380,8 @@ def _run_document_job(
         else:
             # all / selected — never overwrite locked documentation notes
             targets = [p for p in targets if not _note_is_locked(existing.get(p))]
+
+        targets = [p for p in targets if should_document_path(p)]
 
         verb = "Updating" if is_update else "Documenting"
         if not targets:

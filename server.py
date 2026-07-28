@@ -120,7 +120,7 @@ PROJECT_ICON_CANDIDATES = (
     "docs/favicon.ico",
     "public/favicon.ico",
 )
-LLM_TIMEOUT_SEC = 120
+LLM_TIMEOUT_SEC = 300
 
 
 def stamp_git_metadata(obj: dict, *, repo: Path | None = None) -> dict:

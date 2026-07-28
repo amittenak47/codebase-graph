@@ -377,7 +377,12 @@ export default function NotesPanel({
     }
   }
 
-  const pathNoteTip = `${scopeDescription}\n\nBody supports Markdown (headings, lists, links, code fences).`;
+  const pathNoteTip =
+    `${scopeDescription}\n\n` +
+    "One note per path — there is no separate New note button. " +
+    "On an empty path, fill Title/Body and Create. " +
+    "Locked documentation notes: Unlock to edit, or Delete then create again. " +
+    "Body supports Markdown.";
 
   return (
     <div className="notes-panel">
@@ -491,8 +496,9 @@ export default function NotesPanel({
               setBody(e.target.value);
               setNoteStatus("");
             }}
-            rows={6}
+            rows={14}
             placeholder={placeholders.body}
+            className="notes-body-textarea"
           />
         </label>
       )}
@@ -504,7 +510,7 @@ export default function NotesPanel({
             onClick={handleSavePathNote}
             disabled={saving}
           >
-            {saving ? "Saving…" : "Save path note"}
+            {saving ? "Saving…" : pathNote ? "Save path note" : "Create path note"}
           </button>
         ) : null}
         {hasCurrentNote ? (
