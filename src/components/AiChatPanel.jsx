@@ -8,6 +8,7 @@ import {
   searchCursorThreads,
 } from "../api";
 import {
+  compareThreadsByDate,
   filterThreads,
   formatTs,
   THREAD_FILTERS,
@@ -74,6 +75,8 @@ export default function AiChatPanel({
   onRefreshChats,
   pendingPin,
   onPendingPinConsumed,
+  pendingAsk = null,
+  onPendingAskConsumed,
   rootPath = "",
   gitRef = null,
 }) {
@@ -90,7 +93,7 @@ export default function AiChatPanel({
     if (gitScope === "current" && gitRef) {
       list = list.filter((t) => matchesCurrentGit(t.git, gitRef));
     }
-    return list;
+    return [...list].sort(compareThreadsByDate);
   }, [threads, sourceFilter, gitScope, gitRef]);
   const filterCounts = useMemo(() => {
     const counts = { all: threads.length, local: 0, cursor: 0, langsmith: 0 };
@@ -101,7 +104,6 @@ export default function AiChatPanel({
     return counts;
   }, [threads]);
   const cursorTotal = Number(chats?.cursorTotal) || 0;
-  const cursorHotLimit = Number(chats?.cursorLimit) || filterCounts.cursor;
   const hasMoreCursor = cursorTotal > filterCounts.cursor;
   const visibleFilters = useMemo(
     () => THREAD_FILTERS.filter((f) => f.id === "all" || filterCounts[f.id] > 0 || (f.id === "cursor" && cursorTotal > 0)),
@@ -109,12 +111,15 @@ export default function AiChatPanel({
   );
   const [activeId, setActiveId] = useState(filteredThreads[0]?.id || threads[0]?.id || null);
   const [draft, setDraft] = useState("");
-  const [cursorQuery, setCursorQuery] = useState("");
-  const [cursorHits, setCursorHits] = useState([]);
-  const [cursorSearchMeta, setCursorSearchMeta] = useState({ total: 0, offset: 0 });
-  const [cursorSearching, setCursorSearching] = useState(false);
-  const [cursorSearchError, setCursorSearchError] = useState("");
-  const cursorSearchTimer = useRef(null);
+  const [threadQuery, setThreadQuery] = useState("");
+  const [archiveHits, setArchiveHits] = useState([]);
+  const [archiveMeta, setArchiveMeta] = useState({ total: 0, offset: 0, limit: 20 });
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
+  const [loadMoreExhausted, setLoadMoreExhausted] = useState(false);
+  const searchTimer = useRef(null);
+  const loadMoreLock = useRef(false);
+  const loadMoreSentinelRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState([]);
@@ -192,6 +197,14 @@ export default function AiChatPanel({
     onPendingPinConsumed?.();
   }, [pendingPin]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!pendingAsk) return;
+    const prompt = typeof pendingAsk.prompt === "string" ? pendingAsk.prompt.trim() : "";
+    onPendingAskConsumed?.();
+    if (!prompt) return;
+    void handleSend(null, { text: prompt, forceNew: true });
+  }, [pendingAsk]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const active = threads.find((t) => t.id === activeId) || null;
   const activeHome = homePathForThread(active, pathKey);
 
@@ -228,10 +241,14 @@ export default function AiChatPanel({
     await handleDeleteThread(active);
   }
 
-  async function handleDeleteThread(thread) {
+  async function handleDeleteThread(thread, ev) {
+    ev?.preventDefault?.();
+    ev?.stopPropagation?.();
     if (!thread) return;
     const home = homePathForThread(thread, pathKey);
-    await persist(deleteThread(chats, home, thread.id));
+    const next = deleteThread(chats, home, thread.id);
+    const ok = await persist(next);
+    if (!ok) return;
     if (activeId === thread.id) {
       const remaining = filteredThreads.filter((t) => t.id !== thread.id);
       setActiveId(remaining[0]?.id || null);
@@ -239,7 +256,9 @@ export default function AiChatPanel({
     setError("");
   }
 
-  async function handleTogglePin(thread) {
+  async function handleTogglePin(thread, ev) {
+    ev?.preventDefault?.();
+    ev?.stopPropagation?.();
     if (!thread) return;
     const home = homePathForThread(thread, pathKey);
     const { homePath: _hp, ...stored } = thread;
@@ -321,14 +340,15 @@ export default function AiChatPanel({
     }
   }
 
-  async function handleSend(e) {
-    e?.preventDefault();
-    const text = draft.trim();
+  async function handleSend(e, opts = {}) {
+    e?.preventDefault?.();
+    const forceNew = Boolean(opts.forceNew);
+    const text = (opts.text != null ? String(opts.text) : draft).trim();
     if (!text || busy) return;
     setDraft("");
 
-    let thread = active;
-    let home = activeHome;
+    let thread = forceNew ? null : active;
+    let home = forceNew ? appThreadHomePath() : activeHome;
     let migrateFrom = null;
     const importedReadonly = thread && (thread.source === "cursor" || thread.source === "langsmith");
 
@@ -456,44 +476,165 @@ export default function AiChatPanel({
     }
   }
 
-  async function runCursorSearch(query, offset = 0, append = false) {
-    setCursorSearching(true);
-    setCursorSearchError("");
+  async function runArchiveSearch(query, offset = 0, { append = false, pinIntoSidebar = false } = {}) {
+    setArchiveLoading(true);
+    setArchiveError("");
     try {
       const result = await searchCursorThreads({ query, limit: 20, offset });
       const hits = Array.isArray(result.threads) ? result.threads : [];
-      setCursorHits((prev) => (append ? [...prev, ...hits] : hits));
-      setCursorSearchMeta({
+      if (pinIntoSidebar && onChatsChange) {
+        let next = chats;
+        const loadedIds = new Set(threads.map((t) => t.id));
+        let added = 0;
+        for (const hit of hits) {
+          if (!hit?.id || loadedIds.has(hit.id)) continue;
+          const home = typeof hit.homePath === "string" ? hit.homePath : "";
+          next = pinThreadIntoChats(next, home, hit);
+          loadedIds.add(hit.id);
+          added += 1;
+        }
+        if (next !== chats) await onChatsChange(next);
+        if (added === 0 && hits.length === 0) setLoadMoreExhausted(true);
+        else if (added === 0 && !query.trim()) setLoadMoreExhausted(true);
+      }
+      setArchiveHits((prev) => (append && !pinIntoSidebar ? [...prev, ...hits] : pinIntoSidebar ? [] : hits));
+      setArchiveMeta({
         total: Number(result.total) || 0,
         offset: Number(result.offset) || 0,
         limit: Number(result.limit) || 20,
       });
     } catch (err) {
-      setCursorSearchError(err.message || String(err) || "Search failed");
-      if (!append) setCursorHits([]);
+      setArchiveError(err.message || String(err) || "Search failed");
+      if (!append) setArchiveHits([]);
     } finally {
-      setCursorSearching(false);
+      setArchiveLoading(false);
     }
   }
 
-  function handleCursorQueryChange(value) {
-    setCursorQuery(value);
-    if (cursorSearchTimer.current) clearTimeout(cursorSearchTimer.current);
-    cursorSearchTimer.current = setTimeout(() => {
-      runCursorSearch(value.trim(), 0, false);
+  function threadMatchesQuery(t, q) {
+    if (!q) return true;
+    const needle = q.toLowerCase();
+    if (threadDisplayTitle(t).toLowerCase().includes(needle)) return true;
+    for (const m of t.messages || []) {
+      const text =
+        typeof m.content === "string"
+          ? m.content
+          : typeof m.text === "string"
+            ? m.text
+            : "";
+      if (text.toLowerCase().includes(needle)) return true;
+    }
+    return false;
+  }
+
+  const searchedThreads = useMemo(() => {
+    const q = threadQuery.trim();
+    return filteredThreads.filter((t) => threadMatchesQuery(t, q));
+  }, [filteredThreads, threadQuery]);
+
+  const archiveOnlyHits = useMemo(() => {
+    if (!threadQuery.trim()) return [];
+    const loaded = new Set(threads.map((t) => t.id));
+    return archiveHits
+      .filter((h) => h?.id && !loaded.has(h.id))
+      .slice()
+      .sort(compareThreadsByDate);
+  }, [archiveHits, threads, threadQuery]);
+
+  function handleThreadQueryChange(value) {
+    setThreadQuery(value);
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => {
+      const q = value.trim();
+      if (!q) {
+        setArchiveHits([]);
+        setArchiveMeta({ total: 0, offset: 0, limit: 20 });
+        setArchiveError("");
+        return;
+      }
+      // Pull matching Cursor archives into the same list (not a nested hit box).
+      runArchiveSearch(q, 0, { append: false, pinIntoSidebar: false });
     }, 280);
   }
 
-  async function handleOpenCursorHit(hit) {
+  async function handleOpenArchiveHit(hit) {
     if (!hit?.id || !onChatsChange) return;
     const home = typeof hit.homePath === "string" ? hit.homePath : "";
     const next = pinThreadIntoChats(chats, home, hit);
     await onChatsChange(next);
     setActiveId(hit.id);
-    setSourceFilter("cursor");
+    setArchiveHits((prev) => prev.filter((h) => h.id !== hit.id));
   }
 
-  const showCursorFinder = sourceFilter === "cursor" || sourceFilter === "all";
+  async function handleLoadMore() {
+    if (loadMoreLock.current || archiveLoading || loadMoreExhausted) return;
+    loadMoreLock.current = true;
+    try {
+      const q = threadQuery.trim();
+      if (q) {
+        const cursorInView = searchedThreads.filter((t) => threadSourceKey(t) === "cursor").length;
+        await runArchiveSearch(q, cursorInView, { append: false, pinIntoSidebar: true });
+        await runArchiveSearch(q, 0, { append: false, pinIntoSidebar: false });
+      } else {
+        await runArchiveSearch("", filterCounts.cursor, { append: false, pinIntoSidebar: true });
+      }
+    } finally {
+      loadMoreLock.current = false;
+    }
+  }
+
+  const cursorMatchesInView = useMemo(
+    () => searchedThreads.filter((t) => threadSourceKey(t) === "cursor").length,
+    [searchedThreads]
+  );
+  const canLoadMore =
+    !loadMoreExhausted &&
+    (threadQuery.trim()
+      ? (archiveMeta.total || 0) > cursorMatchesInView
+      : hasMoreCursor);
+
+  useEffect(() => {
+    setLoadMoreExhausted(false);
+  }, [threadQuery, sourceFilter, gitScope, pathKey]);
+
+  // After a load-more finishes, if nothing new was pinned, stop auto-fetching.
+  useEffect(() => {
+    if (archiveLoading || !canLoadMore) return;
+    // Detect stuck pagination: still "has more" but visible cursor count equals total.
+    if (!threadQuery.trim() && filterCounts.cursor >= cursorTotal && cursorTotal > 0) {
+      setLoadMoreExhausted(true);
+    }
+  }, [
+    archiveLoading,
+    canLoadMore,
+    threadQuery,
+    filterCounts.cursor,
+    cursorTotal,
+  ]);
+
+  useEffect(() => {
+    const node = loadMoreSentinelRef.current;
+    if (!node || !canLoadMore) return undefined;
+    const root = node.closest(".ai-thread-list");
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (archiveLoading || loadMoreLock.current || loadMoreExhausted) return;
+        handleLoadMore();
+      },
+      { root: root instanceof Element ? root : null, rootMargin: "48px", threshold: 0 }
+    );
+    io.observe(node);
+    return () => io.disconnect();
+    // handleLoadMore closes over latest counts; re-bind when those change.
+  }, [
+    canLoadMore,
+    archiveLoading,
+    loadMoreExhausted,
+    filterCounts.cursor,
+    threadQuery,
+    searchedThreads.length,
+  ]);
 
   return (
     <div className="ai-panel">
@@ -503,122 +644,75 @@ export default function AiChatPanel({
             New thread
           </button>
         </div>
-        {visibleFilters.length > 1 ? (
-          <label className="ai-filter-select">
-            <span className="sr-only">Filter threads by source</span>
-            <select
-              className="cg-select"
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value)}
-              aria-label="Filter threads by source"
-            >
-              {visibleFilters.map((f) => {
-                let label = `${f.label} (${filterCounts[f.id] ?? 0})`;
-                if (f.id === "cursor" && cursorTotal > filterCounts.cursor) {
-                  label = `${f.label} (${filterCounts.cursor} of ${cursorTotal})`;
-                }
-                return (
-                  <option key={f.id} value={f.id}>
-                    {label}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
-        ) : null}
-        {gitRef?.branch || gitRef?.commit ? (
-          <label className="ai-filter-select">
-            <span className="sr-only">Filter threads by git branch</span>
-            <select
-              className="cg-select"
-              value={gitScope}
-              onChange={(e) => setGitScope(e.target.value)}
-              aria-label="Filter threads by git branch"
-            >
-              <option value="current">This branch + unscoped</option>
-              <option value="all">All branches</option>
-            </select>
-          </label>
-        ) : null}
-        {showCursorFinder && (hasMoreCursor || cursorTotal > 0) ? (
-          <div className="ai-cursor-finder">
-            <label className="ai-cursor-finder-label">
-              <span className="sr-only">Find older Cursor threads</span>
-              <input
-                type="search"
-                className="cg-input ai-cursor-finder-input"
-                placeholder={
-                  hasMoreCursor
-                    ? `Find older Cursor threads (${cursorTotal} in DB)…`
-                    : "Search Cursor threads…"
-                }
-                value={cursorQuery}
-                onChange={(e) => handleCursorQueryChange(e.target.value)}
-                onFocus={() => {
-                  if (!cursorHits.length && !cursorSearching) runCursorSearch(cursorQuery.trim(), 0, false);
-                }}
-              />
-            </label>
-            {hasMoreCursor && !cursorQuery.trim() && !cursorHits.length ? (
-              <p className="ai-cursor-finder-hint muted">
-                Sidebar keeps newest {cursorHotLimit || 40}. Search to open older archives without scrolling.
-              </p>
+        {(visibleFilters.length > 1 || gitRef?.branch || gitRef?.commit) ? (
+          <div className="ai-filter-stack">
+            {visibleFilters.length > 1 ? (
+              <label className="ai-filter-select">
+                <span className="sr-only">Filter threads by source</span>
+                <select
+                  className="cg-select ai-filter-control"
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  aria-label="Filter threads by source"
+                >
+                  {visibleFilters.map((f) => {
+                    let label = `${f.label} (${filterCounts[f.id] ?? 0})`;
+                    if (f.id === "cursor" && cursorTotal > filterCounts.cursor) {
+                      label = `${f.label} (${filterCounts.cursor}/${cursorTotal})`;
+                    }
+                    return (
+                      <option key={f.id} value={f.id}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
             ) : null}
-            {cursorSearchError ? <p className="ai-cursor-finder-error">{cursorSearchError}</p> : null}
-            {cursorHits.length > 0 ? (
-              <ul className="ai-cursor-hits">
-                {cursorHits.map((hit) => {
-                  const already = threads.some((t) => t.id === hit.id);
-                  return (
-                    <li key={hit.id}>
-                      <button
-                        type="button"
-                        className={`ai-cursor-hit${already ? " is-loaded" : ""}`}
-                        onClick={() => handleOpenCursorHit(hit)}
-                        title={already ? "Already in sidebar" : "Open into sidebar"}
-                      >
-                        <span className="ai-cursor-hit-title">{threadDisplayTitle(hit)}</span>
-                        <span className="ai-cursor-hit-meta">
-                          {already ? "open · " : ""}
-                          {(hit.messages?.length || 0)} msgs
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : null}
-            {cursorSearching ? <p className="muted ai-cursor-finder-hint">Searching…</p> : null}
-            {!cursorSearching &&
-            cursorHits.length > 0 &&
-            cursorHits.length + (cursorSearchMeta.offset || 0) < (cursorSearchMeta.total || 0) ? (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm ai-cursor-more-btn"
-                onClick={() =>
-                  runCursorSearch(
-                    cursorQuery.trim(),
-                    (cursorSearchMeta.offset || 0) + (cursorSearchMeta.limit || 20),
-                    true
-                  )
-                }
-              >
-                Load more
-              </button>
+            {gitRef?.branch || gitRef?.commit ? (
+              <label className="ai-filter-select">
+                <span className="sr-only">Filter threads by git branch</span>
+                <select
+                  className="cg-select ai-filter-control"
+                  value={gitScope}
+                  onChange={(e) => setGitScope(e.target.value)}
+                  aria-label="Filter threads by git branch"
+                >
+                  <option value="current">This branch</option>
+                  <option value="all">All branches</option>
+                </select>
+              </label>
             ) : null}
           </div>
         ) : null}
+        <div className="ai-thread-search">
+          <label className="ai-thread-search-label">
+            <span className="sr-only">Search threads</span>
+            <input
+              type="search"
+              className="cg-input ai-thread-search-input"
+              placeholder="Search"
+              value={threadQuery}
+              onChange={(e) => handleThreadQueryChange(e.target.value)}
+            />
+          </label>
+          {archiveError ? <p className="ai-thread-search-error">{archiveError}</p> : null}
+        </div>
         <ul className="ai-thread-list">
-          {filteredThreads.length === 0 && (
+          {searchedThreads.length === 0 && archiveOnlyHits.length === 0 && (
             <li className="muted">
-              {threads.length === 0
-                ? isRepoRoot
-                  ? "No root threads yet."
-                  : "No threads for this file yet."
-                : "No threads match this filter."}
+              {threadQuery.trim()
+                ? archiveLoading
+                  ? "Searching…"
+                  : "No threads match this search."
+                : threads.length === 0
+                  ? isRepoRoot
+                    ? "No root threads yet."
+                    : "No threads for this file yet."
+                  : "No threads match this filter."}
             </li>
           )}
-          {filteredThreads.map((t) => {
+          {searchedThreads.map((t) => {
             const ts = threadTimestamp(t);
             const messageCount = t.messages?.length || 0;
             const manageable = isThreadManageable(t);
@@ -635,7 +729,7 @@ export default function AiChatPanel({
                       className={`ai-thread-action${t.pinned ? " is-active" : ""}`}
                       title={t.pinned ? "Unpin thread" : "Pin to top"}
                       aria-label={t.pinned ? "Unpin thread" : "Pin thread"}
-                      onClick={() => handleTogglePin(t)}
+                      onClick={(e) => handleTogglePin(t, e)}
                     >
                       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                         <path
@@ -652,7 +746,7 @@ export default function AiChatPanel({
                       className="ai-thread-action is-danger"
                       title="Delete thread"
                       aria-label="Delete thread"
-                      onClick={() => handleDeleteThread(t)}
+                      onClick={(e) => handleDeleteThread(t, e)}
                     >
                       ×
                     </button>
@@ -695,6 +789,48 @@ export default function AiChatPanel({
               </li>
             );
           })}
+          {archiveOnlyHits.map((hit) => {
+            const messageCount = hit.messages?.length || 0;
+            return (
+              <li key={`archive:${hit.id}`} className="ai-thread-row is-archive">
+                <button
+                  type="button"
+                  className="ai-thread-item"
+                  onClick={() => handleOpenArchiveHit(hit)}
+                  title="Open into sidebar"
+                >
+                  <span className="ai-thread-title">{threadDisplayTitle(hit)}</span>
+                  <span className="ai-thread-meta">
+                    <span className="ai-thread-meta-badges">
+                      <span className={`ai-source-badge is-${threadSourceKey(hit)}`}>
+                        {threadSourceKey(hit)}
+                      </span>
+                      <span className="ai-source-badge is-archive">archive</span>
+                    </span>
+                    <span className="ai-thread-meta-detail">
+                      <span className="ai-thread-count">
+                        {messageCount} {messageCount === 1 ? "message" : "messages"}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+          {canLoadMore ? (
+            <li className="ai-thread-load-more" ref={loadMoreSentinelRef}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm ai-load-more-btn"
+                onClick={handleLoadMore}
+                disabled={archiveLoading}
+              >
+                {archiveLoading ? "Loading…" : "Load more"}
+              </button>
+            </li>
+          ) : (
+            <li className="ai-thread-load-more is-sentinel" ref={loadMoreSentinelRef} aria-hidden />
+          )}
         </ul>
         <div className="ai-sidebar-footer">
           <button

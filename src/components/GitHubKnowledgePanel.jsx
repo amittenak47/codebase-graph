@@ -93,6 +93,39 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
   const activeFile = files[fileIdx] || null;
   const sides = useMemo(() => patchToSides(activeFile?.patch), [activeFile?.patch]);
 
+  const threadComments = useMemo(() => {
+    const raw = selected?.note?.github?.thread || [];
+    const body = String(selected?.note?.body || "").trim();
+    if (!body) return raw;
+    // PR/issue body is often duplicated as the first timeline comment — skip that clone.
+    return raw.filter((c, i) => {
+      if (i !== 0) return true;
+      return String(c?.body || "").trim() !== body;
+    });
+  }, [selected?.note?.github?.thread, selected?.note?.body]);
+
+  const diffHeightPx = useMemo(() => {
+    const lines = Math.max(
+      sides.original.split("\n").length,
+      sides.modified.split("\n").length,
+      8
+    );
+    // ~18px/line + chrome; clamp so the panel stays usable.
+    return Math.min(420, Math.max(200, lines * 18 + 24));
+  }, [sides.original, sides.modified]);
+
+  function formatCommentAt(at) {
+    if (!at) return "";
+    const d = new Date(at);
+    if (Number.isNaN(d.getTime())) return String(at);
+    return d.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
   async function handleSync() {
     setBusy(true);
     setMsg("Syncing PRs and issues…");
@@ -225,22 +258,33 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
                 <div className="gh-summary">
                   <MarkdownBody source={selected.note.body || ""} />
                 </div>
-                <h4 className="gh-section-title">Thread</h4>
+                <h4 className="gh-section-title">
+                  Thread
+                  {threadComments.length ? (
+                    <span className="gh-section-count">{threadComments.length}</span>
+                  ) : null}
+                </h4>
                 <ul className="gh-thread">
-                  {(selected.note.github?.thread || []).map((c, i) => (
+                  {threadComments.map((c, i) => (
                     <li key={i} className="gh-thread-item">
                       <div className="gh-thread-meta">
                         <strong>{c.author || "unknown"}</strong>
-                        <span className="muted">{c.at || ""}</span>
+                        <span className="muted">{formatCommentAt(c.at)}</span>
                       </div>
-                      <MarkdownBody source={c.body || ""} />
+                      <div className="gh-thread-body">
+                        <MarkdownBody source={c.body || ""} />
+                      </div>
                     </li>
                   ))}
-                  {!(selected.note.github?.thread || []).length ? (
+                  {!threadComments.length ? (
                     <li className="gh-empty muted">No comments.</li>
                   ) : null}
                 </ul>
-                <h4 className="gh-section-title">Files (read-only)</h4>
+                <h4 className="gh-section-title">
+                  Files
+                  {files.length ? <span className="gh-section-count">{files.length}</span> : null}
+                  <span className="gh-section-note">read-only</span>
+                </h4>
                 <ul className="gh-files">
                   {files.map((f, i) => (
                     <li key={`${f.path}-${i}`}>
@@ -249,8 +293,8 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
                         className={i === fileIdx ? "is-active" : ""}
                         onClick={() => setFileIdx(i)}
                       >
-                        {f.path || "(file)"}{" "}
-                        <span className="muted">
+                        <span className="gh-file-path">{f.path || "(file)"}</span>
+                        <span className="muted gh-file-stat">
                           {f.status} +{f.additions ?? "?"} −{f.deletions ?? "?"}
                         </span>
                       </button>
@@ -259,18 +303,24 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
                   {!files.length ? <li className="gh-empty muted">No file patches on this note.</li> : null}
                 </ul>
                 {activeFile?.patch ? (
-                  <div className="monaco-wrap gh-diff">
+                  <div className="monaco-wrap gh-diff" style={{ height: diffHeightPx }}>
                     <DiffEditor
-                      height="280px"
+                      height={`${diffHeightPx}px`}
                       theme={theme}
                       language="plaintext"
                       original={sides.original}
                       modified={sides.modified}
                       options={{
                         readOnly: true,
-                        renderSideBySide: true,
+                        renderSideBySide: false,
+                        renderOverviewRuler: false,
                         minimap: { enabled: false },
                         scrollBeyondLastLine: false,
+                        fontSize: 12,
+                        lineNumbersMinChars: 3,
+                        glyphMargin: false,
+                        folding: false,
+                        automaticLayout: true,
                       }}
                     />
                   </div>

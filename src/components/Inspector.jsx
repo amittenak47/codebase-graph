@@ -204,6 +204,7 @@ export default function Inspector({
   const [selBody, setSelBody] = useState("");
   const [ctxMenu, setCtxMenu] = useState(null);
   const [pendingAiPin, setPendingAiPin] = useState(null);
+  const [pendingAsk, setPendingAsk] = useState(null);
   const [pathCopied, setPathCopied] = useState(false);
   const pathCopyTimerRef = useRef(null);
   const editorRef = useRef(null);
@@ -1025,7 +1026,10 @@ export default function Inspector({
                 kind={kind}
                 rootName={rootName}
                 rootPath={rootPath}
-                onAsk={() => setTab("ai")}
+                onAsk={(prompt) => {
+                  setPendingAsk({ prompt: typeof prompt === "string" ? prompt : "" });
+                  setTab("ai");
+                }}
                 onOpenPath={(p) => {
                   if (p) onSelectPath?.(p);
                 }}
@@ -1307,6 +1311,8 @@ export default function Inspector({
                 onRefreshChats={onRefreshChats}
                 pendingPin={pendingAiPin}
                 onPendingPinConsumed={() => setPendingAiPin(null)}
+                pendingAsk={pendingAsk}
+                onPendingAskConsumed={() => setPendingAsk(null)}
                 rootPath={rootPath}
                 gitRef={gitRef}
               />

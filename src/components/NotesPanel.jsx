@@ -84,13 +84,13 @@ export default function NotesPanel({
 
   const orphanNotes = useMemo(() => {
     if (!notes || typeof notes !== "object") return [];
+    // Without a graph tree we cannot tell orphans from live paths — avoid listing everything.
+    if (!tree) return [];
     // data.json tree nodes only have name/kind — reconstruct repo-relative paths
     // the same way the graph does (buildFlatIndex), not node.path (which is absent).
     const pathsInTree = new Set();
-    if (tree) {
-      for (const entry of buildFlatIndex(tree)) {
-        if (entry.path) pathsInTree.add(entry.path);
-      }
+    for (const entry of buildFlatIndex(tree)) {
+      if (entry.path) pathsInTree.add(entry.path);
     }
     const items = [];
     for (const [k, note] of Object.entries(notes)) {
@@ -100,8 +100,19 @@ export default function NotesPanel({
       items.push({ key: k, note, gitBadge: formatGitBadge(note.git) });
     }
     items.sort((a, b) => String(a.key).localeCompare(String(b.key)));
-    return items.slice(0, 40);
+    return items;
   }, [notes, tree]);
+
+  const visibleOrphans = useMemo(() => {
+    const filtered = orphanNotes.filter((item) => {
+      if (gitScope === "all") return true;
+      // "Current + unscoped": keep current-branch stamps and unscoped notes.
+      return matchesCurrentGit(item.note?.git, gitRef);
+    });
+    return filtered;
+  }, [orphanNotes, gitScope, gitRef]);
+
+  const orphanPreview = useMemo(() => visibleOrphans.slice(0, 40), [visibleOrphans]);
 
   const otherBranchNotes = useMemo(() => {
     if (!notes || typeof notes !== "object" || !gitRef) return [];
@@ -418,6 +429,7 @@ export default function NotesPanel({
               value={gitScope}
               onChange={(e) => setGitScope(e.target.value)}
               aria-label="Notes git scope"
+              title="Filters by the git stamp on each note (when it was saved). Bulk document notes are often unscoped, so they appear under both options. Orphans mean the path is missing from data.json — not necessarily from git."
             >
               <option value="current">Current branch + unscoped</option>
               <option value="all">All branches</option>
@@ -436,18 +448,26 @@ export default function NotesPanel({
               </ul>
             </div>
           ) : null}
-          {orphanNotes.length > 0 ? (
+          {visibleOrphans.length > 0 ? (
             <div className="notes-orphan-block">
-              <p className="section-label">Orphan notes (path missing from graph)</p>
+              <p className="section-label">
+                Orphan notes — not in current graph
+                {visibleOrphans.length > orphanPreview.length
+                  ? ` (showing ${orphanPreview.length} of ${visibleOrphans.length})`
+                  : ` (${visibleOrphans.length})`}
+              </p>
+              <p className="muted notes-orphan-hint">
+                Path notes whose file is missing from <code>data.json</code>. The branch
+                filter only applies when a note has a git stamp — LLM document notes are
+                usually unscoped.
+              </p>
               <ul className="notes-orphan-list">
-                {orphanNotes
-                  .filter((item) => gitScope === "all" || matchesCurrentGit(item.note?.git, gitRef))
-                  .map((item) => (
-                    <li key={item.key}>
-                      <span className="notes-orphan-path">{item.key}</span>
-                      {item.gitBadge ? <span className="notes-git-badge is-inline">{item.gitBadge}</span> : null}
-                    </li>
-                  ))}
+                {orphanPreview.map((item) => (
+                  <li key={item.key}>
+                    <span className="notes-orphan-path">{item.key}</span>
+                    {item.gitBadge ? <span className="notes-git-badge is-inline">{item.gitBadge}</span> : null}
+                  </li>
+                ))}
               </ul>
             </div>
           ) : null}

@@ -306,38 +306,58 @@ export default function SettingsModal({
     let stashIfDirty = false;
     if (dirty) {
       const stashFirst = window.confirm(
-        `Working tree is dirty.\n\nOK = stash (-u) then switch to ${ghBranchRef}\nCancel = try switch without stashing (may fail)`
+        `Working tree is dirty.\n\nOK = stash (-u) then switch to ${ghBranchRef}\nCancel = try switch without stashing (may fail)\n\nAfter switch, the graph reloads for that commit (cache hit or regenerate). Files only on the other branch disappear from the graph.`
       );
       if (stashFirst) stashIfDirty = true;
       else if (
         !window.confirm(
-          `Switch to ${ghBranchRef} without stashing? Uncommitted changes may block the switch or carry over.`
+          `Switch to ${ghBranchRef} without stashing? Uncommitted changes may block the switch or carry over.\n\nThe graph will reload for the new commit.`
         )
       ) {
         return;
       }
-    } else if (!window.confirm(`Switch to ${ghBranchRef} and refresh the graph cache?`)) {
+    } else if (
+      !window.confirm(
+        `Switch to ${ghBranchRef}?\n\nThis caches the current graph, checks out the branch, then restores a cached graph for that commit or regenerates data.json. Files that exist only on the other branch leave the graph (notes for them show as orphans).`
+      )
+    ) {
       return;
     }
     setGhBusy(true);
-    setSideActionMsg(`Switching to ${ghBranchRef}…`);
+    setSideActionMsg(
+      `Switching to ${ghBranchRef}… caching current graph, then checkout + restore/regenerate`
+    );
     try {
       const res = await switchGitBranch(ghBranchRef, { stashIfDirty, refreshGraph: true });
       const { git } = await refreshGitHubPanel();
-      if (res.ok && onGraphReload) {
+      if (!res.ok) {
+        setSideActionMsg(res.error || "Switch failed");
+        return;
+      }
+      const branchLabel = `${git?.branch || ghBranchRef}${git?.short ? `@${git.short}` : ""}`;
+      const stashed = res.stashed ? " · stashed first" : "";
+      const graph = res.graph || {};
+      let graphStep = "graph unchanged";
+      if (graph.source === "cache") {
+        graphStep = "restored graph from cache for this commit";
+      } else if (graph.source === "generate") {
+        graphStep = "regenerated graph for this commit (tree may differ)";
+      } else if (graph.error) {
+        graphStep = `graph refresh failed: ${graph.error}`;
+      } else if (graph.source) {
+        graphStep = `graph ${graph.source}`;
+      }
+      if (onGraphReload) {
+        setSideActionMsg(`On ${branchLabel}${stashed} · ${graphStep} · reloading UI…`);
         try {
           await onGraphReload();
         } catch (err) {
           console.error(err);
+          setSideActionMsg(`On ${branchLabel}${stashed} · ${graphStep} · UI reload failed`);
+          return;
         }
       }
-      const graphSrc = res.graph?.source ? ` · graph ${res.graph.source}` : "";
-      const stashed = res.stashed ? " · stashed" : "";
-      setSideActionMsg(
-        res.ok
-          ? `On ${git?.branch || ghBranchRef}${git?.short ? `@${git.short}` : ""}${stashed}${graphSrc}`
-          : res.error || "Switch failed"
-      );
+      setSideActionMsg(`On ${branchLabel}${stashed} · ${graphStep}`);
     } catch (err) {
       setSideActionMsg(err.message || String(err));
     } finally {
@@ -577,7 +597,7 @@ export default function SettingsModal({
                 ) : null}
                 <label className="field settings-github-branch">
                   <span>
-                    <Tip text="Local and remote branch refs. Switch: confirm-gated; optional stash if dirty; caches/restores data.json (+ CRG) per branch@commit under graphs/.">
+                    <Tip text="Local and remote branch refs. Switch: confirm-gated; optional stash if dirty; saves current data.json, then restores graphs/<branch>/<sha>/ or runs generate.py. Status line reports cache vs regenerate. Files only on the other branch leave the graph.">
                       Branch
                     </Tip>
                   </span>
@@ -1344,7 +1364,6 @@ export default function SettingsModal({
                         res.ok
                           ? `Imported ${res.imported} Cursor threads` +
                               (res.updated ? ` · refreshed ${res.updated}` : "") +
-                              (res.removed ? ` · removed ${res.removed} other-repo` : "") +
                               (res.skipped ? ` · skipped ${res.skipped}` : "") +
                               (res.cursorProject ? ` · ${res.cursorProject}` : "")
                           : res.error || "Import failed"

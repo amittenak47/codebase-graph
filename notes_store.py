@@ -173,6 +173,40 @@ def chat_thread_count(*, db_path: Path | None = None, source: str | None = None)
 CURSOR_HOT_LIMIT = 40
 
 
+def cursor_slug_from_path(path: str | Path) -> str:
+    """Encode an absolute path the way Cursor names ~/.cursor/projects/<slug>."""
+    raw = str(Path(path).expanduser().resolve()).replace("\\", "/")
+    while "//" in raw:
+        raw = raw.replace("//", "/")
+    if len(raw) >= 2 and raw[1] == ":":
+        raw = raw[0].lower() + raw[2:]
+    raw = raw.lstrip("/")
+    return raw.replace("/", "-")
+
+
+def thread_matches_cursor_project(thread: dict[str, Any], project_slug: str | None) -> bool:
+    """Whether a Cursor thread belongs to the scanned graph repo (mirrors UI filter)."""
+    if not project_slug:
+        return True
+    if not isinstance(thread, dict):
+        return False
+    slug = str(project_slug).strip()
+    if not slug:
+        return True
+    slug_l = slug.lower()
+    repo_root = thread.get("repoRoot")
+    if repo_root and cursor_slug_from_path(str(repo_root)).lower() == slug_l:
+        return True
+    cursor_project = thread.get("cursorProject")
+    if cursor_project and str(cursor_project).lower() == slug_l:
+        return True
+    eid = str(thread.get("externalId") or "").replace("\\", "/")
+    needle = f"/projects/{slug}/"
+    if needle in eid or needle.lower() in eid.lower():
+        return True
+    return False
+
+
 def _decode_thread_row(row: sqlite3.Row) -> tuple[str, dict[str, Any]] | None:
     path_key = row["path_key"] if isinstance(row["path_key"], str) else ""
     try:
@@ -191,15 +225,20 @@ def load_chats_from_db(
     db_path: Path | None = None,
     cursor_limit: int | None = CURSOR_HOT_LIMIT,
     cursor_offset: int = 0,
+    cursor_project: str | None = None,
 ) -> dict[str, Any]:
     """Build chats document: all local/app (+ langsmith) threads, top-K Cursor hot set.
 
     Cursor archives stay in SQLite in full; only ``cursor_limit`` newest are included
     in the default document so startup / refresh stay light. Pass ``cursor_limit=None``
     to include every Cursor thread (imports / admin).
+
+    When ``cursor_project`` is set (Cursor projects slug for the scanned repo),
+    ``cursorTotal`` and the hot set only include threads for that project — so the
+    AI sidebar label is not inflated by other-repo imports still stored in SQLite.
     """
     by_path: dict[str, list[dict[str, Any]]] = {}
-    cursor_total = 0
+    project_slug = (cursor_project or "").strip() or None
     with connect(db_path) as conn:
         # Non-cursor threads: always fully loaded (local app + langsmith).
         rows = conn.execute(
@@ -217,47 +256,44 @@ def load_chats_from_db(
             path_key, thread = decoded
             by_path.setdefault(path_key, []).append(thread)
 
-        cursor_total = int(
-            conn.execute(
-                "SELECT COUNT(*) AS n FROM chat_threads WHERE lower(COALESCE(source, 'app')) = 'cursor'"
-            ).fetchone()["n"]
-        )
+        # Load Cursor rows (newest first), then project-filter before applying limit.
+        c_rows = conn.execute(
+            """
+            SELECT path_key, source, payload
+            FROM chat_threads
+            WHERE lower(COALESCE(source, 'app')) = 'cursor'
+            ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
+            """
+        ).fetchall()
 
-        if cursor_limit is None:
-            c_rows = conn.execute(
-                """
-                SELECT path_key, source, payload
-                FROM chat_threads
-                WHERE lower(COALESCE(source, 'app')) = 'cursor'
-                ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
-                """
-            ).fetchall()
-        else:
-            limit = max(0, int(cursor_limit))
-            offset = max(0, int(cursor_offset or 0))
-            c_rows = conn.execute(
-                """
-                SELECT path_key, source, payload
-                FROM chat_threads
-                WHERE lower(COALESCE(source, 'app')) = 'cursor'
-                ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
-                LIMIT ? OFFSET ?
-                """,
-                (limit, offset),
-            ).fetchall()
-        for row in c_rows:
-            decoded = _decode_thread_row(row)
-            if not decoded:
-                continue
-            path_key, thread = decoded
-            by_path.setdefault(path_key, []).append(thread)
+    matched: list[tuple[str, dict[str, Any]]] = []
+    for row in c_rows:
+        decoded = _decode_thread_row(row)
+        if not decoded:
+            continue
+        path_key, thread = decoded
+        if not thread_matches_cursor_project(thread, project_slug):
+            continue
+        matched.append((path_key, thread))
+
+    cursor_total = len(matched)
+    offset = max(0, int(cursor_offset or 0))
+    if cursor_limit is None:
+        selected = matched[offset:]
+    else:
+        limit = max(0, int(cursor_limit))
+        selected = matched[offset : offset + limit]
+
+    for path_key, thread in selected:
+        by_path.setdefault(path_key, []).append(thread)
 
     return {
         "byPath": by_path,
         "storage": "sqlite",
         "cursorTotal": cursor_total,
         "cursorLimit": cursor_limit,
-        "cursorOffset": max(0, int(cursor_offset or 0)),
+        "cursorOffset": offset,
+        "cursorProject": project_slug,
     }
 
 
@@ -267,27 +303,16 @@ def search_cursor_threads(
     limit: int = 20,
     offset: int = 0,
     db_path: Path | None = None,
+    cursor_project: str | None = None,
 ) -> dict[str, Any]:
     """Paginate / search Cursor imports without loading the full corpus into the client."""
     limit = max(1, min(100, int(limit or 20)))
     offset = max(0, int(offset or 0))
     q = (query or "").strip().lower()
+    project_slug = (cursor_project or "").strip() or None
     with connect(db_path) as conn:
         if q:
             like = f"%{q}%"
-            total = int(
-                conn.execute(
-                    """
-                    SELECT COUNT(*) AS n FROM chat_threads
-                    WHERE lower(COALESCE(source, 'app')) = 'cursor'
-                      AND (
-                        lower(COALESCE(title, '')) LIKE ?
-                        OR lower(payload) LIKE ?
-                      )
-                    """,
-                    (like, like),
-                ).fetchone()["n"]
-            )
             rows = conn.execute(
                 """
                 SELECT path_key, source, payload
@@ -298,39 +323,36 @@ def search_cursor_threads(
                     OR lower(payload) LIKE ?
                   )
                 ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
-                LIMIT ? OFFSET ?
                 """,
-                (like, like, limit, offset),
+                (like, like),
             ).fetchall()
         else:
-            total = int(
-                conn.execute(
-                    "SELECT COUNT(*) AS n FROM chat_threads WHERE lower(COALESCE(source, 'app')) = 'cursor'"
-                ).fetchone()["n"]
-            )
             rows = conn.execute(
                 """
                 SELECT path_key, source, payload
                 FROM chat_threads
                 WHERE lower(COALESCE(source, 'app')) = 'cursor'
                 ORDER BY COALESCE(updated_at, '') DESC, thread_id ASC
-                LIMIT ? OFFSET ?
-                """,
-                (limit, offset),
+                """
             ).fetchall()
-    threads: list[dict[str, Any]] = []
+    matched: list[dict[str, Any]] = []
     for row in rows:
         decoded = _decode_thread_row(row)
         if not decoded:
             continue
         path_key, thread = decoded
-        threads.append({**thread, "homePath": path_key})
+        if not thread_matches_cursor_project(thread, project_slug):
+            continue
+        matched.append({**thread, "homePath": path_key})
+    total = len(matched)
+    page = matched[offset : offset + limit]
     return {
-        "threads": threads,
+        "threads": page,
         "total": total,
         "limit": limit,
         "offset": offset,
         "query": query or "",
+        "cursorProject": project_slug,
     }
 
 
@@ -416,6 +438,7 @@ def ensure_chats_db(
     db_path: Path | None = None,
     cursor_limit: int | None = CURSOR_HOT_LIMIT,
     cursor_offset: int = 0,
+    cursor_project: str | None = None,
 ) -> dict[str, Any]:
     """Ensure DB HEAD exists (migrate legacy JSON if needed) and return chats."""
     migrate_chats_json_to_db(chats_path, db_path=db_path)
@@ -423,6 +446,7 @@ def ensure_chats_db(
         db_path=db_path,
         cursor_limit=cursor_limit,
         cursor_offset=cursor_offset,
+        cursor_project=cursor_project,
     )
 
 

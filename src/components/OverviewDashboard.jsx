@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { marked } from "marked";
-import { fetchCrgImpact, fetchCrgQuery, fetchFile } from "../api";
+import { fetchCrgImpact, fetchCrgQuery, fetchFile, fetchGitActivity } from "../api";
 import { findNode, segmentsFromPath } from "../graph/layout";
 import { langCounts, langFromName, langSegments } from "../graph/lang";
 import { toRelPath } from "../structuralGraph";
@@ -132,6 +132,9 @@ export default function OverviewDashboard({
   const [depsLoading, setDepsLoading] = useState(false);
   const [readme, setReadme] = useState(null);
   const [readmeName, setReadmeName] = useState("");
+  const [activity, setActivity] = useState(null);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState("");
 
   useEffect(() => {
     if (!path && path !== "") return;
@@ -152,6 +155,31 @@ export default function OverviewDashboard({
         if (!cancelled) setDepsLoading(false);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
+  }, [path]);
+
+  useEffect(() => {
+    if (!path && path !== "") return;
+    let cancelled = false;
+    setActivityLoading(true);
+    setActivityError("");
+    fetchGitActivity(path || "", { days: 30, buckets: 12 })
+      .then((res) => {
+        if (cancelled) return;
+        setActivity(res?.ok ? res : null);
+        if (!res?.ok && res?.error) setActivityError(res.error);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setActivity(null);
+          setActivityError(err.message || String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setActivityLoading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -201,6 +229,21 @@ export default function OverviewDashboard({
     }
   }, [readme]);
 
+  const activityBuckets = useMemo(() => {
+    const rows = activity?.buckets;
+    if (Array.isArray(rows) && rows.length) return rows;
+    return Array.from({ length: 12 }, () => ({ count: 0 }));
+  }, [activity]);
+
+  const activityMax = useMemo(
+    () => Math.max(1, ...activityBuckets.map((b) => Number(b.count) || 0)),
+    [activityBuckets],
+  );
+
+  const commits30d = activity?.commits;
+  const authors30d = activity?.authors;
+  const hasActivity = Number(commits30d) > 0;
+
   return (
     <div className="ov-dashboard">
       <div className="ov-stats">
@@ -212,12 +255,24 @@ export default function OverviewDashboard({
           <strong>{stats.lines != null ? Number(stats.lines).toLocaleString() : "—"}</strong>
           <span>LINES</span>
         </div>
-        <div className="ov-stat ov-stat-stub">
-          <strong>—</strong>
+        <div className={`ov-stat${commits30d == null && !activityLoading ? " ov-stat-stub" : ""}`}>
+          <strong>
+            {activityLoading && commits30d == null
+              ? "…"
+              : commits30d != null
+                ? Number(commits30d).toLocaleString()
+                : "—"}
+          </strong>
           <span>COMMITS 30D</span>
         </div>
-        <div className="ov-stat ov-stat-stub">
-          <strong>—</strong>
+        <div className={`ov-stat${authors30d == null && !activityLoading ? " ov-stat-stub" : ""}`}>
+          <strong>
+            {activityLoading && authors30d == null
+              ? "…"
+              : authors30d != null
+                ? Number(authors30d).toLocaleString()
+                : "—"}
+          </strong>
           <span>AUTHORS</span>
         </div>
       </div>
@@ -265,14 +320,38 @@ export default function OverviewDashboard({
       )}
 
       <section className="ov-activity">
-        <details>
+        <details open>
           <summary className="ov-section-label">Activity</summary>
-          <div className="ov-activity-bars" aria-hidden>
-            {Array.from({ length: 12 }, (_, i) => (
-              <span key={i} className="ov-activity-bar is-empty" style={{ height: `${20 + (i % 5) * 8}%` }} />
-            ))}
+          <div className="ov-activity-bars" aria-hidden={!hasActivity}>
+            {activityBuckets.map((b, i) => {
+              const count = Number(b.count) || 0;
+              const empty = count <= 0;
+              const height = empty ? 18 : Math.max(18, Math.round((count / activityMax) * 100));
+              return (
+                <span
+                  key={i}
+                  className={`ov-activity-bar${empty ? " is-empty" : ""}`}
+                  style={{ height: `${height}%` }}
+                  title={empty ? "No commits" : `${count} commit${count === 1 ? "" : "s"}`}
+                />
+              );
+            })}
           </div>
-          <p className="muted ov-empty">Git activity not indexed yet</p>
+          {activityLoading ? (
+            <p className="muted ov-empty">Loading git activity…</p>
+          ) : activityError ? (
+            <p className="muted ov-empty is-error">{activityError}</p>
+          ) : hasActivity ? (
+            <p className="muted ov-empty">
+              {Number(commits30d).toLocaleString()} commit
+              {commits30d === 1 ? "" : "s"} in the last 30 days
+              {authors30d != null
+                ? ` · ${Number(authors30d).toLocaleString()} author${authors30d === 1 ? "" : "s"}`
+                : ""}
+            </p>
+          ) : (
+            <p className="muted ov-empty">No commits in the last 30 days for this path</p>
+          )}
         </details>
       </section>
 
@@ -289,12 +368,29 @@ export default function OverviewDashboard({
         <p className="ov-summary-body">
           {summary ||
             (kind === "dir"
-              ? `Directory ${label} — open Ask for a walkthrough of this folder.`
-              : `File ${label} — open Ask for context on this file.`)}
+              ? `Directory ${label} — ask below for a walkthrough of this folder.`
+              : `File ${label} — ask below for context on this file.`)}
         </p>
-        <button type="button" className="ov-ask-prompt" onClick={() => onAsk?.(path, kind)}>
-          Ask about this {kind === "dir" ? "directory" : "file"}
-        </button>
+        <form
+          className="ov-ask-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            const prompt = String(fd.get("ask") || "").trim();
+            onAsk?.(prompt, path, kind);
+            e.currentTarget.reset();
+          }}
+        >
+          <input
+            name="ask"
+            type="text"
+            className="ov-ask-prompt"
+            placeholder={`Ask about this ${kind === "dir" ? "directory" : "file"}…`}
+            aria-label={`Ask about this ${kind === "dir" ? "directory" : "file"}`}
+            autoComplete="off"
+          />
+          <p className="ov-ask-hint">Enter opens the AI tab in a new local thread</p>
+        </form>
       </section>
 
       {readme ? (

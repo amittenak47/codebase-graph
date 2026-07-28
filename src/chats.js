@@ -1,3 +1,5 @@
+import { compareThreadsByDate } from "./chatFormat";
+
 export function emptyChats() {
   return { byPath: {}, cursorTotal: 0, cursorLimit: 40, storage: "sqlite" };
 }
@@ -127,9 +129,16 @@ export function mergeHotChatsRefresh(prev, incoming) {
   };
 }
 
-/** Move path-scoped app threads up to repo root and drop empties without messages. */
-export function normalizeChatsDocument(chats) {
-  const base = mergeAppThreadBackup(chats?.byPath ? chats : emptyChats());
+/** Move path-scoped app threads up to repo root and drop empties without messages.
+ * Pass ``mergeBackup: true`` only when hydrating from the server so a local
+ * delete is not resurrected from localStorage on the next persist.
+ */
+export function normalizeChatsDocument(chats, { mergeBackup = false } = {}) {
+  const base = mergeBackup
+    ? mergeAppThreadBackup(chats?.byPath ? chats : emptyChats())
+    : chats?.byPath
+      ? chats
+      : emptyChats();
   const byPath = { ...(base.byPath || {}) };
   const rootKey = "";
   const root = Array.isArray(byPath[rootKey]) ? [...byPath[rootKey]] : [];
@@ -215,7 +224,26 @@ export function visibleThreads(chats, path, repoRoot = "") {
   const local = threadsForPath(chats, key)
     .filter((t) => cursorThreadMatchesRepo(t, repoRoot))
     .map((t) => ({ ...t, homePath: key }));
-  if (key === "") return local;
+  if (key === "") {
+    // Also surface Cursor/LangSmith threads stored under file paths (legacy imports).
+    const seen = new Set(local.map((t) => t.id));
+    const extras = [];
+    for (const [path, list] of Object.entries(chats?.byPath || {})) {
+      if (path === "" || !Array.isArray(list)) continue;
+      for (const t of list) {
+        if (!t?.id || seen.has(t.id)) continue;
+        const src = (t.source || "app").toLowerCase();
+        if (src === "cursor") {
+          if (!cursorThreadMatchesRepo(t, repoRoot)) continue;
+        } else if (src !== "langsmith") {
+          continue;
+        }
+        seen.add(t.id);
+        extras.push({ ...t, homePath: path });
+      }
+    }
+    return [...local, ...extras].sort(compareThreadsByDate);
+  }
 
   const seen = new Set(local.map((t) => t.id));
   const shared = [];
@@ -232,16 +260,7 @@ export function visibleThreads(chats, path, repoRoot = "") {
     shared.push({ ...t, homePath: "" });
   }
 
-  const merged = [...local, ...shared];
-  merged.sort((a, b) => {
-    const pinA = a.pinned ? 1 : 0;
-    const pinB = b.pinned ? 1 : 0;
-    if (pinA !== pinB) return pinB - pinA;
-    const ta = Date.parse(a.updatedAt || a.createdAt || "") || 0;
-    const tb = Date.parse(b.updatedAt || b.createdAt || "") || 0;
-    return tb - ta;
-  });
-  return merged;
+  return [...local, ...shared].sort(compareThreadsByDate);
 }
 
 /** Local/app threads are stored at repo root so they survive file focus changes. */

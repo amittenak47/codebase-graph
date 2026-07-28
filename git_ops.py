@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -239,6 +240,82 @@ def file_log(repo: Path, path: str, *, limit: int = 20) -> dict[str, Any]:
             }
         )
     return {"ok": True, "path": rel, "commits": commits}
+
+
+def activity(
+    repo: Path,
+    path: str = "",
+    *,
+    days: int = 30,
+    buckets: int = 12,
+) -> dict[str, Any]:
+    """Commit counts + unique authors for path (or whole repo) over the last N days."""
+    rel = str(path or "").replace("\\", "/").lstrip("/")
+    if ".." in rel.split("/"):
+        return {
+            "ok": False,
+            "error": "invalid path",
+            "path": rel,
+            "days": days,
+            "commits": 0,
+            "authors": 0,
+            "buckets": [],
+        }
+    days_n = max(1, min(365, int(days or 30)))
+    bucket_n = max(1, min(52, int(buckets or 12)))
+    cmd = [
+        "log",
+        f"--since={days_n} days ago",
+        "--pretty=format:%at%x09%an",
+    ]
+    if rel:
+        cmd.extend(["--", rel])
+    code, out, err = _run(repo, cmd, timeout=90)
+    if code != 0:
+        return {
+            "ok": False,
+            "error": (err or out or "git log failed").strip(),
+            "path": rel,
+            "days": days_n,
+            "commits": 0,
+            "authors": 0,
+            "buckets": [{"count": 0} for _ in range(bucket_n)],
+        }
+
+    now = time.time()
+    window = float(days_n) * 86400.0
+    start = now - window
+    bucket_size = window / float(bucket_n)
+    counts = [0] * bucket_n
+    authors: set[str] = set()
+    for line in (out or "").splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) < 2:
+            continue
+        try:
+            ts = float(parts[0])
+        except ValueError:
+            continue
+        author = (parts[1] or "").strip()
+        if author:
+            authors.add(author)
+        if ts < start:
+            continue
+        idx = int((ts - start) / bucket_size) if bucket_size > 0 else bucket_n - 1
+        if idx < 0:
+            idx = 0
+        elif idx >= bucket_n:
+            idx = bucket_n - 1
+        counts[idx] += 1
+
+    return {
+        "ok": True,
+        "path": rel,
+        "days": days_n,
+        "commits": sum(counts),
+        "authors": len(authors),
+        "buckets": [{"count": c} for c in counts],
+    }
 
 
 def file_show(repo: Path, path: str, commit: str) -> dict[str, Any]:

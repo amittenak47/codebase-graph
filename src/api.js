@@ -519,6 +519,18 @@ export async function fetchFileLog(path, limit = 20) {
   return payload;
 }
 
+export async function fetchGitActivity(path = "", { days = 30, buckets = 12 } = {}) {
+  const q = new URLSearchParams({
+    path: path || "",
+    days: String(days),
+    buckets: String(buckets),
+  });
+  const r = await fetch(`/api/git/activity?${q}`);
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Git activity failed (${r.status})`);
+  return payload;
+}
+
 export async function fetchFileAtCommit(path, commit) {
   const q = new URLSearchParams({ path: path || "", commit: commit || "" });
   const r = await fetch(`/api/git/file-show?${q}`);

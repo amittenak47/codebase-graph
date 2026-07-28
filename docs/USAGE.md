@@ -89,7 +89,7 @@ Hide nodes from the inspector; unhide from the toolbar.
 1. **Cursor sessions** (Settings → **Knowledge** → **Import Cursor**, or AI panel **Import Cursor**):
    - **Primary:** Cursor’s internal chat DB (`%APPDATA%/Cursor/User/globalStorage/state.vscdb` on Windows) — same bubble store as [cursor-history](https://github.com/S2thend/cursor-history). This includes **thinking** (`thinking.text`) and per-step **tool** calls (`toolFormerData`), ordered like the live chat.
    - **Fallback:** `~/.cursor/projects/<slug>/agent-transcripts/*.jsonl` (redacted export; usually no thinking). `<slug>` is the scanned graph root encoded the Cursor way (e.g. `C:\Users\…\Documents\servo` → `c-Users-…-Documents-servo`).
-   - Imports only that project’s sessions into repo-root threads (`path: ""`), and drops previously imported Cursor threads from other repos. Re-import upgrades older JSONL threads to bubble threads when the same composer UUID is found.
+   - Imports sessions for that project into repo-root threads (`path: ""`). Cross-repo Cursor threads already in SQLite are left alone (not deleted). Re-import upgrades older JSONL threads to bubble threads when the same composer UUID is found.
 2. **LangSmith** (pull-import + optional push-tracing):
    - Settings → **Knowledge** → paste **API key** + **project** name (must match a LangSmith tracing project / session name exactly, e.g. from the LangSmith Projects list). Or set `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT`.
    - **Save config**, then **Validate** — should report `LangSmith OK`, the resolved project, and an optional sample run name.

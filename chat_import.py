@@ -494,19 +494,9 @@ def import_cursor(
     bubble_error: str | None = None
     bubble_composer_ids: set[str] = set()
 
-    # Drop previously imported Cursor threads that belong to other repos.
-    if repo_root_str:
-        kept: list[dict[str, Any]] = []
-        for t in threads:
-            if not isinstance(t, dict):
-                continue
-            if t.get("source") == "cursor" and not _thread_belongs_to_root(t, repo_root_str):
-                removed += 1
-                continue
-            kept.append(t)
-        threads = kept
-        chats["byPath"][path_key] = threads
-        known = _all_external_ids(chats)
+    # NOTE: Do not delete Cursor threads from other repos on import.
+    # Cross-repo archives stay in SQLite; UI filtering / management can come later.
+    # (Previously we dropped them here as "removed other-repo".)
 
     # --- Primary: globalStorage bubbles (thinking.text + toolFormerData) ---
     if repo_root_str and not transcripts_dir:
@@ -624,7 +614,9 @@ def import_cursor(
     notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
     # Return the UI hot set so the client does not need a second PUT.
     chats = notes_store.load_chats_from_db(
-        db_path=NOTES_DB_PATH, cursor_limit=notes_store.CURSOR_HOT_LIMIT
+        db_path=NOTES_DB_PATH,
+        cursor_limit=notes_store.CURSOR_HOT_LIMIT,
+        cursor_project=cursor_project,
     )
     return {
         "ok": True,
@@ -736,7 +728,9 @@ def import_langsmith(
     chats["byPath"][path_key] = threads[:200]
     notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
     chats = notes_store.load_chats_from_db(
-        db_path=NOTES_DB_PATH, cursor_limit=notes_store.CURSOR_HOT_LIMIT
+        db_path=NOTES_DB_PATH,
+        cursor_limit=notes_store.CURSOR_HOT_LIMIT,
+        cursor_project=None,
     )
     return {
         "ok": True,

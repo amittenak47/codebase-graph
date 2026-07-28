@@ -47,6 +47,7 @@ Serves:
   POST     /api/git/rebase             # { onto? } default @{upstream}
   GET      /api/git/file-log?path=&limit=
   GET      /api/git/file-show?path=&commit=
+  GET      /api/git/activity?path=&days=&buckets=  # Overview commit bars / 30d stats
   GET      /api/graphs/caches
   POST     /api/graphs/cache           # save current branch graph
   POST     /api/graphs/restore         # load cache or regenerate for HEAD
@@ -204,6 +205,11 @@ ROOT = load_root()
 NOTES_PATH = TOOL_DIR / "notes.json"
 NOTES_DB_PATH = notes_store.NOTES_DB_PATH
 CHATS_PATH = TOOL_DIR / "chats.json"
+
+
+def cursor_project_slug() -> str:
+    """Cursor ~/.cursor/projects/<slug> for the scanned repo."""
+    return notes_store.cursor_slug_from_path(ROOT)
 
 
 def safe_resolve(rel: str) -> Path | None:
@@ -443,6 +449,20 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 20
             return json_response(self, 200, git_ops.file_log(ROOT, rel, limit=limit))
 
+        if parsed.path == "/api/git/activity":
+            qs = parse_qs(parsed.query)
+            rel = unquote((qs.get("path") or [""])[0])
+            try:
+                days = int((qs.get("days") or ["30"])[0])
+            except ValueError:
+                days = 30
+            try:
+                buckets = int((qs.get("buckets") or ["12"])[0])
+            except ValueError:
+                buckets = 12
+            result = git_ops.activity(ROOT, rel, days=days, buckets=buckets)
+            return json_response(self, 200 if result.get("ok") else 400, result)
+
         if parsed.path == "/api/git/file-show":
             qs = parse_qs(parsed.query)
             rel = unquote((qs.get("path") or [""])[0])
@@ -495,6 +515,7 @@ class Handler(BaseHTTPRequestHandler):
                     db_path=NOTES_DB_PATH,
                     cursor_limit=cursor_limit,
                     cursor_offset=cursor_offset,
+                    cursor_project=cursor_project_slug(),
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
@@ -518,6 +539,7 @@ class Handler(BaseHTTPRequestHandler):
                     limit=limit,
                     offset=offset,
                     db_path=NOTES_DB_PATH,
+                    cursor_project=cursor_project_slug(),
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
@@ -1097,6 +1119,7 @@ class Handler(BaseHTTPRequestHandler):
             chats = notes_store.load_chats_from_db(
                 db_path=NOTES_DB_PATH,
                 cursor_limit=notes_store.CURSOR_HOT_LIMIT,
+                cursor_project=cursor_project_slug(),
             )
             return json_response(
                 self,
@@ -1150,6 +1173,7 @@ class Handler(BaseHTTPRequestHandler):
                 saved = notes_store.load_chats_from_db(
                     db_path=NOTES_DB_PATH,
                     cursor_limit=notes_store.CURSOR_HOT_LIMIT,
+                    cursor_project=cursor_project_slug(),
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})

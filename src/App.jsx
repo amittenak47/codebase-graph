@@ -187,7 +187,7 @@ export default function App() {
         setStats(data.stats);
         setGeneratedAt(data.generated_at || "");
         setNotes(n);
-        setChats(normalizeChatsDocument(c?.byPath ? c : emptyChats()));
+        setChats(normalizeChatsDocument(c?.byPath ? c : emptyChats(), { mergeBackup: true }));
         if (git?.ok) {
           setGitRef({
             branch: git.branch || "",
@@ -232,7 +232,8 @@ export default function App() {
   }, [inspectorWidth]);
 
   const persistChats = useCallback(async (next) => {
-    const normalized = normalizeChatsDocument(next);
+    // Do not merge localStorage backup here — that resurrects threads just deleted.
+    const normalized = normalizeChatsDocument(next, { mergeBackup: false });
     setChats(normalized);
     backupAppThreads(normalized);
     try {
@@ -245,7 +246,9 @@ export default function App() {
 
   /** Apply a server chats document locally without PUTing (imports already persisted). */
   const applyServerChats = useCallback((doc) => {
-    const normalized = normalizeChatsDocument(doc?.byPath ? doc : emptyChats());
+    const normalized = normalizeChatsDocument(doc?.byPath ? doc : emptyChats(), {
+      mergeBackup: true,
+    });
     setChats(normalized);
     backupAppThreads(normalized);
     return normalized;
@@ -255,7 +258,7 @@ export default function App() {
     const c = await fetchChats();
     setChats((prev) => {
       const merged = mergeHotChatsRefresh(prev, c?.byPath ? c : emptyChats());
-      const normalized = normalizeChatsDocument(merged);
+      const normalized = normalizeChatsDocument(merged, { mergeBackup: true });
       backupAppThreads(normalized);
       return normalized;
     });
@@ -1258,6 +1261,7 @@ export default function App() {
                 onSubTabChange: setAssistantSubTab,
                 rootPath,
                 gitRef,
+                tree,
               }}
             />
           )}

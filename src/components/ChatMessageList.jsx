@@ -160,7 +160,7 @@ function ReasoningBlock({ block }) {
           <CollapseBtn open={open} onToggle={() => setOpen((v) => !v)} label="reasoning" />
           <button
             type="button"
-            className="ai-reasoning-toggle"
+            className="ai-msg-role ai-msg-role-btn"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
           >
@@ -172,7 +172,7 @@ function ReasoningBlock({ block }) {
         </div>
       </div>
       {open && block.text ? (
-        <div className="ai-msg-body ai-reasoning-body">
+        <div className="ai-msg-body">
           <MarkdownBody source={block.text} className="ai-msg-md" />
         </div>
       ) : !open && block.text ? (

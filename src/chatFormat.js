@@ -509,6 +509,23 @@ export function threadTimestamp(thread) {
   return "";
 }
 
+/** Milliseconds for sorting; tolerates ISO and Cursor human date strings. */
+export function threadTimeMs(thread) {
+  const ts = threadTimestamp(thread);
+  if (!ts) return 0;
+  if (typeof ts === "number" && Number.isFinite(ts)) return ts;
+  const ms = Date.parse(String(ts).replace(/\s*\(UTC[^)]*\)\s*$/, "").trim());
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/** Newest first; pinned threads stay on top. */
+export function compareThreadsByDate(a, b) {
+  const pinA = a?.pinned ? 1 : 0;
+  const pinB = b?.pinned ? 1 : 0;
+  if (pinA !== pinB) return pinB - pinA;
+  return threadTimeMs(b) - threadTimeMs(a);
+}
+
 export function metaEntries(meta) {
   if (!meta || typeof meta !== "object") return [];
   const rows = [];
