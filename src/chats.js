@@ -25,6 +25,30 @@ export function backupAppThreads(chats) {
   }
 }
 
+/** Drop one app thread from the localStorage backup (after delete). */
+export function removeThreadFromAppBackup(threadId) {
+  if (!threadId) return;
+  try {
+    const raw = localStorage.getItem(LOCAL_BACKUP_KEY);
+    if (!raw) return;
+    const backup = JSON.parse(raw);
+    const byPath = backup?.byPath;
+    if (!byPath || typeof byPath !== "object") return;
+    const out = {};
+    for (const [path, list] of Object.entries(byPath)) {
+      if (!Array.isArray(list)) continue;
+      const kept = list.filter((t) => t?.id !== threadId);
+      if (kept.length) out[path] = kept;
+    }
+    localStorage.setItem(
+      LOCAL_BACKUP_KEY,
+      JSON.stringify({ byPath: out, savedAt: new Date().toISOString() })
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
 /** Merge localStorage app-thread backup into a chats document (newer updatedAt wins). */
 export function mergeAppThreadBackup(chats) {
   const base = chats?.byPath ? chats : emptyChats();
@@ -295,10 +319,12 @@ export function pinThreadIntoChats(chats, path, thread) {
 }
 
 export function deleteThread(chats, path, threadId) {
-  const key = path ?? "";
   const byPath = { ...(chats?.byPath || {}) };
-  byPath[key] = (byPath[key] || []).filter((t) => t.id !== threadId);
-  if (!byPath[key].length) delete byPath[key];
+  for (const key of Object.keys(byPath)) {
+    if (!Array.isArray(byPath[key])) continue;
+    byPath[key] = byPath[key].filter((t) => t?.id !== threadId);
+    if (!byPath[key].length) delete byPath[key];
+  }
   return { ...chats, byPath };
 }
 

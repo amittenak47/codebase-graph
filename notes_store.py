@@ -550,25 +550,66 @@ def upsert_app_chats_document(
 
     written = record_chat_diff(prev, next_doc, db_path=db_path)
 
+    # Collect every app thread the client wants to keep (may be hoisted to root).
+    incoming_apps: dict[str, tuple[str, dict[str, Any]]] = {}
+    for path, threads in by_path.items():
+        if not isinstance(threads, list):
+            continue
+        path_key = path if isinstance(path, str) else str(path)
+        for thread in threads:
+            if not isinstance(thread, dict) or not isinstance(thread.get("id"), str):
+                continue
+            src = (thread.get("source") or "app").lower()
+            if src != "app":
+                continue
+            incoming_apps[thread["id"]] = (
+                path_key,
+                {**thread, "source": "app"},
+            )
+
     with connect(db_path) as conn:
-        # Apply path-scoped app deletions + upserts without wiping cursor threads.
+        # Drop app threads removed from the client document (any path_key).
+        rows = conn.execute(
+            """
+            SELECT path_key, thread_id
+            FROM chat_threads
+            WHERE lower(COALESCE(source, 'app')) = 'app'
+            """
+        ).fetchall()
+        for row in rows:
+            tid = row["thread_id"]
+            if tid not in incoming_apps:
+                conn.execute(
+                    "DELETE FROM chat_threads WHERE path_key = ? AND thread_id = ?",
+                    (row["path_key"], tid),
+                )
+
+        # Upsert incoming app threads and dedupe stale copies on other paths.
+        for tid, (path_key, thread) in incoming_apps.items():
+            _upsert_thread_row(conn, path_key, thread)
+            conn.execute(
+                """
+                DELETE FROM chat_threads
+                WHERE thread_id = ?
+                  AND path_key != ?
+                  AND lower(COALESCE(source, 'app')) = 'app'
+                """,
+                (tid, path_key),
+            )
+
+        # Non-app threads explicitly included in the payload (imports).
         for path, threads in by_path.items():
+            if not isinstance(threads, list):
+                continue
             path_key = path if isinstance(path, str) else str(path)
-            incoming = [t for t in (threads or []) if isinstance(t, dict) and isinstance(t.get("id"), str)]
-            incoming_ids = {t["id"] for t in incoming}
-            rows = conn.execute(
-                "SELECT thread_id, source FROM chat_threads WHERE path_key = ?",
-                (path_key,),
-            ).fetchall()
-            for row in rows:
-                src = (row["source"] or "app").lower()
-                if src == "app" and row["thread_id"] not in incoming_ids:
-                    conn.execute(
-                        "DELETE FROM chat_threads WHERE path_key = ? AND thread_id = ?",
-                        (path_key, row["thread_id"]),
-                    )
-            for thread in incoming:
-                _upsert_thread_row(conn, path_key, {**thread, "source": thread.get("source") or "app"})
+            for thread in threads:
+                if not isinstance(thread, dict) or not isinstance(thread.get("id"), str):
+                    continue
+                src = (thread.get("source") or "app").lower()
+                if src == "app":
+                    continue
+                _upsert_thread_row(conn, path_key, thread)
+
         conn.commit()
         count = conn.execute("SELECT COUNT(*) AS n FROM chat_threads").fetchone()["n"]
 

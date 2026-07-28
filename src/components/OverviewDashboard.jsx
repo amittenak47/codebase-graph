@@ -5,6 +5,8 @@ import { findNode, segmentsFromPath } from "../graph/layout";
 import { langCounts, langFromName, langSegments } from "../graph/lang";
 import { toRelPath } from "../structuralGraph";
 
+import PathNoteReference from "./PathNoteReference";
+
 marked.setOptions({
   gfm: true,
   breaks: false,
@@ -93,6 +95,27 @@ function DepList({ title, items, rootPath, limit = 4, onOpen }) {
   );
 }
 
+function OvInsightPanel({ id, title, open, onToggle, meta = null, bodyClassName = "", children }) {
+  return (
+    <div className={`ov-insight-panel${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        className="ov-insight-summary"
+        aria-expanded={open}
+        onClick={() => onToggle(id)}
+      >
+        <span className="ov-insight-title">{title}</span>
+        {meta}
+      </button>
+      {open ? (
+        <div className="ov-insight-scroll">
+          <div className={`ov-insight-body${bodyClassName ? ` ${bodyClassName}` : ""}`}>{children}</div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function OverviewDashboard({
   tree,
   path = "",
@@ -102,6 +125,8 @@ export default function OverviewDashboard({
   onAsk,
   onOpenPath,
   lineCountHint = null,
+  pathNote = null,
+  onOpenNotes,
 }) {
   const node = useMemo(() => findNode(tree, segmentsFromPath(path ?? "")), [tree, path]);
   const stats = useMemo(() => {
@@ -135,6 +160,23 @@ export default function OverviewDashboard({
   const [activity, setActivity] = useState(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState("");
+  const [openPanels, setOpenPanels] = useState(() => new Set(["summary", "readme"]));
+
+  useEffect(() => {
+    const next = new Set(["summary"]);
+    if (readme) next.add("readme");
+    if (pathNote?.body) next.add("reference");
+    setOpenPanels(next);
+  }, [path, readme, pathNote?.body]);
+
+  function toggleInsightPanel(id) {
+    setOpenPanels((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   useEffect(() => {
     if (!path && path !== "") return;
@@ -246,6 +288,7 @@ export default function OverviewDashboard({
 
   return (
     <div className="ov-dashboard">
+      <div className="ov-dashboard-metrics">
       <div className="ov-stats">
         <div className="ov-stat">
           <strong>{stats.files.toLocaleString()}</strong>
@@ -354,58 +397,75 @@ export default function OverviewDashboard({
           )}
         </details>
       </section>
+      </div>
 
-      <section className="ov-summary-card">
-        <div className="ov-summary-head">
-          <h3>
-            <span className="ov-spark" aria-hidden>
-              ✦
-            </span>{" "}
-            Summary
-          </h3>
-          <span className="ov-muted">{summary ? "CRG" : "—"}</span>
-        </div>
-        <p className="ov-summary-body">
-          {summary ||
-            (kind === "dir"
-              ? `Directory ${label} — ask below for a walkthrough of this folder.`
-              : `File ${label} — ask below for context on this file.`)}
-        </p>
-        <form
-          className="ov-ask-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const fd = new FormData(e.currentTarget);
-            const prompt = String(fd.get("ask") || "").trim();
-            onAsk?.(prompt, path, kind);
-            e.currentTarget.reset();
-          }}
+      <div className="ov-insights-stack">
+        <OvInsightPanel
+          id="summary"
+          title={
+            <>
+              <span className="ov-spark" aria-hidden>
+                ✦
+              </span>{" "}
+              Summary
+            </>
+          }
+          open={openPanels.has("summary")}
+          onToggle={toggleInsightPanel}
+          meta={<span className="ov-muted">{summary ? "CRG" : "—"}</span>}
+          bodyClassName="ov-summary-body-wrap"
         >
-          <input
-            name="ask"
-            type="text"
-            className="ov-ask-prompt"
-            placeholder={`Ask about this ${kind === "dir" ? "directory" : "file"}…`}
-            aria-label={`Ask about this ${kind === "dir" ? "directory" : "file"}`}
-            autoComplete="off"
-          />
-          <p className="ov-ask-hint">Enter opens the AI tab in a new local thread</p>
-        </form>
-      </section>
-
-      {readme ? (
-        <section className="ov-readme">
-          <p className="ov-section-label">Preview {readmeName || "README.md"}</p>
-          {readmeHtml ? (
-            <div
-              className="ov-readme-body ov-md"
-              dangerouslySetInnerHTML={{ __html: readmeHtml }}
+          <p className="ov-summary-body">
+            {summary ||
+              (kind === "dir"
+                ? `Directory ${label} — ask below for a walkthrough of this folder.`
+                : `File ${label} — ask below for context on this file.`)}
+          </p>
+          <form
+            className="ov-ask-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              const prompt = String(fd.get("ask") || "").trim();
+              onAsk?.(prompt, path, kind);
+              e.currentTarget.reset();
+            }}
+          >
+            <input
+              name="ask"
+              type="text"
+              className="ov-ask-prompt"
+              placeholder={`Ask about this ${kind === "dir" ? "directory" : "file"}…`}
+              aria-label={`Ask about this ${kind === "dir" ? "directory" : "file"}`}
+              autoComplete="off"
             />
-          ) : (
-            <pre className="ov-readme-body">{readme}</pre>
-          )}
-        </section>
-      ) : null}
+            <p className="ov-ask-hint">Enter opens the AI tab in a new local thread</p>
+          </form>
+        </OvInsightPanel>
+
+        {readme ? (
+          <OvInsightPanel
+            id="readme"
+            title={`Preview ${readmeName || "README.md"}`}
+            open={openPanels.has("readme")}
+            onToggle={toggleInsightPanel}
+          >
+            {readmeHtml ? (
+              <div className="ov-readme-body ov-md" dangerouslySetInnerHTML={{ __html: readmeHtml }} />
+            ) : (
+              <pre className="ov-readme-body">{readme}</pre>
+            )}
+          </OvInsightPanel>
+        ) : null}
+
+        <PathNoteReference
+          path={path}
+          pathNote={pathNote}
+          onOpenNotes={onOpenNotes}
+          open={openPanels.has("reference")}
+          onToggle={() => toggleInsightPanel("reference")}
+        />
+      </div>
     </div>
   );
 }

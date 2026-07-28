@@ -36,7 +36,14 @@ function formatTs(ts) {
  * Path note as a switchable reference: pick any saved revision (or current HEAD)
  * to show on Overview without changing the latest note.
  */
-export default function PathNoteReference({ path = "", pathNote = null, onOpenNotes }) {
+export default function PathNoteReference({
+  path = "",
+  pathNote = null,
+  onOpenNotes,
+  className = "",
+  open = false,
+  onToggle,
+}) {
   const key = pathNoteKey(path);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -108,14 +115,25 @@ export default function PathNoteReference({ path = "", pathNote = null, onOpenNo
     setPickerOpen(false);
   }
 
+  const panelClass = ["note-card", "note-reference", "ov-insight-panel", open ? "is-open" : "", className]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <details className="note-card note-reference" open>
-      <summary className="note-reference-summary">
-        <div className="note-reference-titles">
-          <p className="note-reference-kicker">Reference note</p>
-          <h3>{selected?.title || "Note"}</h3>
-        </div>
-        <div className="note-reference-actions" onClick={(e) => e.stopPropagation()}>
+    <div className={panelClass}>
+      <div className="note-reference-header">
+        <button
+          type="button"
+          className="ov-insight-summary note-reference-summary"
+          aria-expanded={open}
+          onClick={onToggle}
+        >
+          <div className="note-reference-titles">
+            <p className="note-reference-kicker">Reference note</p>
+            <h3>{selected?.title || "Note"}</h3>
+          </div>
+        </button>
+        <div className="note-reference-actions">
           {entries.length > 1 ? (
             <button
               type="button"
@@ -132,51 +150,55 @@ export default function PathNoteReference({ path = "", pathNote = null, onOpenNo
             </button>
           ) : null}
         </div>
-      </summary>
-
-      <div className="note-reference-content">
-        {selected?.ts ? (
-          <p className="note-reference-meta">{formatTs(selected.ts)} · historical</p>
-        ) : selected?.isCurrent ? (
-          <p className="note-reference-meta">Current</p>
-        ) : null}
-
-        {pickerOpen ? (
-          <ul className="note-thread" role="listbox" aria-label="Note history">
-            {entries.map((e) => {
-              const active = String(selected?.id) === String(e.id);
-              return (
-                <li key={String(e.id)}>
-                  <button
-                    type="button"
-                    className={`note-thread-item${active ? " is-active" : ""}`}
-                    onClick={() => selectFront(e.id)}
-                    role="option"
-                    aria-selected={active}
-                  >
-                    <span className="note-thread-title">{e.title}</span>
-                    <span className="note-thread-meta">
-                      {e.isCurrent ? "current" : formatTs(e.ts)}
-                      {active ? " · front" : ""}
-                    </span>
-                    <span className="note-thread-preview">
-                      {String(e.body || "")
-                        .replace(/\s+/g, " ")
-                        .trim()
-                        .slice(0, 100) || "(empty)"}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-
-        {loading && !selected?.body ? <p className="muted">Loading note history…</p> : null}
-        {selected?.body ? (
-          <MarkdownBody source={selected.body} className="note-reference-body" />
-        ) : null}
       </div>
-    </details>
+
+      {open ? (
+        <div className="ov-insight-scroll">
+          <div className="note-reference-content ov-insight-body">
+            {selected?.ts ? (
+              <p className="note-reference-meta">{formatTs(selected.ts)} · historical</p>
+            ) : selected?.isCurrent ? (
+              <p className="note-reference-meta">Current</p>
+            ) : null}
+
+            {pickerOpen ? (
+              <ul className="note-thread" role="listbox" aria-label="Note history">
+                {entries.map((e) => {
+                  const active = String(selected?.id) === String(e.id);
+                  return (
+                    <li key={String(e.id)}>
+                      <button
+                        type="button"
+                        className={`note-thread-item${active ? " is-active" : ""}`}
+                        onClick={() => selectFront(e.id)}
+                        role="option"
+                        aria-selected={active}
+                      >
+                        <span className="note-thread-title">{e.title}</span>
+                        <span className="note-thread-meta">
+                          {e.isCurrent ? "current" : formatTs(e.ts)}
+                          {active ? " · front" : ""}
+                        </span>
+                        <span className="note-thread-preview">
+                          {String(e.body || "")
+                            .replace(/\s+/g, " ")
+                            .trim()
+                            .slice(0, 100) || "(empty)"}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+
+            {loading && !selected?.body ? <p className="muted">Loading note history…</p> : null}
+            {selected?.body ? (
+              <MarkdownBody source={selected.body} className="note-reference-body" />
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }

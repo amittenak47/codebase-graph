@@ -17,7 +17,6 @@ import FileOutline from "./FileOutline";
 import GitHubKnowledgePanel from "./GitHubKnowledgePanel";
 import OverviewDashboard from "./OverviewDashboard";
 import NotesPanel from "./NotesPanel";
-import PathNoteReference from "./PathNoteReference";
 
 const RESIZE_DRAG_PX = 4;
 const INSPECTOR_MIN_W = 320;
@@ -1033,9 +1032,6 @@ export default function Inspector({
                 onOpenPath={(p) => {
                   if (p) onSelectPath?.(p);
                 }}
-              />
-              <PathNoteReference
-                path={selectedPath ?? ""}
                 pathNote={pathNote}
                 onOpenNotes={() => setTab("notes")}
               />
@@ -1296,7 +1292,7 @@ export default function Inspector({
           )}
 
           {tab === "github" && (
-            <div className="ide-pane">
+            <div className="ide-pane ide-github-pane">
               <GitHubKnowledgePanel notes={notes} onNotesChange={onNotesChange} />
             </div>
           )}

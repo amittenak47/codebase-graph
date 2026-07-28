@@ -22,6 +22,7 @@ import {
   homePathForThread,
   newThread,
   pinThreadIntoChats,
+  removeThreadFromAppBackup,
   upsertThread,
   visibleThreads,
 } from "../chats";
@@ -249,6 +250,7 @@ export default function AiChatPanel({
     const next = deleteThread(chats, home, thread.id);
     const ok = await persist(next);
     if (!ok) return;
+    removeThreadFromAppBackup(thread.id);
     if (activeId === thread.id) {
       const remaining = filteredThreads.filter((t) => t.id !== thread.id);
       setActiveId(remaining[0]?.id || null);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -20,12 +21,44 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _gh_executable() -> str | None:
+    """Resolve gh binary — PATH first, then common Windows install dirs."""
+    found = shutil.which("gh")
+    if found:
+        return found
+    env = (os.environ.get("GH_PATH") or os.environ.get("GITHUB_CLI_PATH") or "").strip().strip('"')
+    if env:
+        p = Path(env)
+        if p.is_file():
+            return str(p)
+        if (p / "gh.exe").is_file():
+            return str(p / "gh.exe")
+    for base in (
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+        os.environ.get("LOCALAPPDATA"),
+    ):
+        if not base:
+            continue
+        for rel in (
+            Path("GitHub CLI") / "gh.exe",
+            Path("Programs") / "GitHub CLI" / "gh.exe",
+        ):
+            cand = Path(base) / rel
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
 def _gh_available() -> bool:
-    return shutil.which("gh") is not None
+    return _gh_executable() is not None
 
 
 def _run_gh(args: list[str], *, cwd: Path | None = None) -> tuple[int, str, str]:
-    cmd = ["gh", *args]
+    gh = _gh_executable()
+    if not gh:
+        return 1, "", "gh CLI not available"
+    cmd = [gh, *args]
     try:
         proc = subprocess.run(
             cmd,

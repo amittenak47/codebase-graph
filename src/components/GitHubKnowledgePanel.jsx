@@ -43,6 +43,27 @@ function patchToSides(patch) {
   return { original: original.join("\n"), modified: modified.join("\n") };
 }
 
+function GhInsightPanel({ id, title, open, onToggle, meta = null, bodyClassName = "", children }) {
+  return (
+    <div className={`gh-insight-panel${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        className="gh-insight-summary"
+        aria-expanded={open}
+        onClick={() => onToggle(id)}
+      >
+        <span className="gh-insight-title">{title}</span>
+        {meta}
+      </button>
+      {open ? (
+        <div className="gh-insight-scroll">
+          <div className={`gh-insight-body${bodyClassName ? ` ${bodyClassName}` : ""}`}>{children}</div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * GitHub PR / issue knowledge view: list, thread, read-only file diffs.
  * Branch tips are metadata / optional patch compare only — no graph swap.
@@ -92,6 +113,20 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
   const files = selected?.note?.github?.files || [];
   const activeFile = files[fileIdx] || null;
   const sides = useMemo(() => patchToSides(activeFile?.patch), [activeFile?.patch]);
+  const [openPanels, setOpenPanels] = useState(() => new Set(["summary"]));
+
+  useEffect(() => {
+    setOpenPanels(new Set(["summary", ...(files.length > 0 ? ["files"] : [])]));
+  }, [selected?.key, files.length]);
+
+  function toggleInsightPanel(id) {
+    setOpenPanels((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   const threadComments = useMemo(() => {
     const raw = selected?.note?.github?.thread || [];
@@ -103,16 +138,6 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
       return String(c?.body || "").trim() !== body;
     });
   }, [selected?.note?.github?.thread, selected?.note?.body]);
-
-  const diffHeightPx = useMemo(() => {
-    const lines = Math.max(
-      sides.original.split("\n").length,
-      sides.modified.split("\n").length,
-      8
-    );
-    // ~18px/line + chrome; clamp so the panel stays usable.
-    return Math.min(420, Math.max(200, lines * 18 + 24));
-  }, [sides.original, sides.modified]);
 
   function formatCommentAt(at) {
     if (!at) return "";
@@ -192,6 +217,7 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
             PRs &amp; issues
           </SettingsTip>
         </legend>
+        <div className="gh-browse-body">
         <div className="gh-filter-row" role="toolbar" aria-label="Filter GitHub notes">
           {FILTERS.map((f) => (
             <button
@@ -255,81 +281,116 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
                     </a>
                   ) : null}
                 </div>
-                <div className="gh-summary">
-                  <MarkdownBody source={selected.note.body || ""} />
+
+                <div className="gh-insights-stack">
+                  <GhInsightPanel
+                    id="summary"
+                    title="Summary"
+                    open={openPanels.has("summary")}
+                    onToggle={toggleInsightPanel}
+                  >
+                    <div className="gh-summary">
+                      <MarkdownBody source={selected.note.body || ""} />
+                    </div>
+                  </GhInsightPanel>
+
+                  <GhInsightPanel
+                    id="thread"
+                    title="Thread"
+                    open={openPanels.has("thread")}
+                    onToggle={toggleInsightPanel}
+                    meta={
+                      threadComments.length ? (
+                        <span className="gh-section-count">{threadComments.length}</span>
+                      ) : null
+                    }
+                  >
+                    <ul className="gh-thread">
+                      {threadComments.map((c, i) => (
+                        <li key={i} className="gh-thread-item">
+                          <div className="gh-thread-meta">
+                            <strong>{c.author || "unknown"}</strong>
+                            <span className="muted">{formatCommentAt(c.at)}</span>
+                          </div>
+                          <div className="gh-thread-body">
+                            <MarkdownBody source={c.body || ""} />
+                          </div>
+                        </li>
+                      ))}
+                      {!threadComments.length ? <li className="gh-empty muted">No comments.</li> : null}
+                    </ul>
+                  </GhInsightPanel>
+
+                  <GhInsightPanel
+                    id="files"
+                    title="Files"
+                    open={openPanels.has("files")}
+                    onToggle={toggleInsightPanel}
+                    meta={
+                      <>
+                        {files.length ? <span className="gh-section-count">{files.length}</span> : null}
+                        <span className="gh-section-note">read-only</span>
+                      </>
+                    }
+                  >
+                    <ul className="gh-files">
+                      {files.map((f, i) => (
+                        <li key={`${f.path}-${i}`}>
+                          <button
+                            type="button"
+                            className={i === fileIdx ? "is-active" : ""}
+                            onClick={() => setFileIdx(i)}
+                          >
+                            <span className="gh-file-path">{f.path || "(file)"}</span>
+                            <span className="muted gh-file-stat">
+                              {f.status} +{f.additions ?? "?"} −{f.deletions ?? "?"}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                      {!files.length ? <li className="gh-empty muted">No file patches on this note.</li> : null}
+                    </ul>
+                  </GhInsightPanel>
+
+                  {activeFile?.patch ? (
+                    <GhInsightPanel
+                      id="patch"
+                      title="Patch"
+                      open={openPanels.has("patch")}
+                      onToggle={toggleInsightPanel}
+                      bodyClassName="gh-diff-panel"
+                      meta={<span className="gh-section-note">{activeFile.path || "(file)"}</span>}
+                    >
+                      <div className="monaco-wrap gh-diff">
+                        <DiffEditor
+                          height="100%"
+                          theme={theme}
+                          language="plaintext"
+                          original={sides.original}
+                          modified={sides.modified}
+                          options={{
+                            readOnly: true,
+                            renderSideBySide: false,
+                            renderOverviewRuler: false,
+                            minimap: { enabled: false },
+                            scrollBeyondLastLine: false,
+                            fontSize: 12,
+                            lineNumbersMinChars: 3,
+                            glyphMargin: false,
+                            folding: false,
+                            automaticLayout: true,
+                          }}
+                        />
+                      </div>
+                    </GhInsightPanel>
+                  ) : activeFile ? (
+                    <p className="muted gh-diff-empty">No patch text for this file.</p>
+                  ) : null}
                 </div>
-                <h4 className="gh-section-title">
-                  Thread
-                  {threadComments.length ? (
-                    <span className="gh-section-count">{threadComments.length}</span>
-                  ) : null}
-                </h4>
-                <ul className="gh-thread">
-                  {threadComments.map((c, i) => (
-                    <li key={i} className="gh-thread-item">
-                      <div className="gh-thread-meta">
-                        <strong>{c.author || "unknown"}</strong>
-                        <span className="muted">{formatCommentAt(c.at)}</span>
-                      </div>
-                      <div className="gh-thread-body">
-                        <MarkdownBody source={c.body || ""} />
-                      </div>
-                    </li>
-                  ))}
-                  {!threadComments.length ? (
-                    <li className="gh-empty muted">No comments.</li>
-                  ) : null}
-                </ul>
-                <h4 className="gh-section-title">
-                  Files
-                  {files.length ? <span className="gh-section-count">{files.length}</span> : null}
-                  <span className="gh-section-note">read-only</span>
-                </h4>
-                <ul className="gh-files">
-                  {files.map((f, i) => (
-                    <li key={`${f.path}-${i}`}>
-                      <button
-                        type="button"
-                        className={i === fileIdx ? "is-active" : ""}
-                        onClick={() => setFileIdx(i)}
-                      >
-                        <span className="gh-file-path">{f.path || "(file)"}</span>
-                        <span className="muted gh-file-stat">
-                          {f.status} +{f.additions ?? "?"} −{f.deletions ?? "?"}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                  {!files.length ? <li className="gh-empty muted">No file patches on this note.</li> : null}
-                </ul>
-                {activeFile?.patch ? (
-                  <div className="monaco-wrap gh-diff" style={{ height: diffHeightPx }}>
-                    <DiffEditor
-                      height={`${diffHeightPx}px`}
-                      theme={theme}
-                      language="plaintext"
-                      original={sides.original}
-                      modified={sides.modified}
-                      options={{
-                        readOnly: true,
-                        renderSideBySide: false,
-                        renderOverviewRuler: false,
-                        minimap: { enabled: false },
-                        scrollBeyondLastLine: false,
-                        fontSize: 12,
-                        lineNumbersMinChars: 3,
-                        glyphMargin: false,
-                        folding: false,
-                        automaticLayout: true,
-                      }}
-                    />
-                  </div>
-                ) : activeFile ? (
-                  <p className="muted">No patch text for this file.</p>
-                ) : null}
               </>
             )}
           </div>
+        </div>
         </div>
       </fieldset>
 
