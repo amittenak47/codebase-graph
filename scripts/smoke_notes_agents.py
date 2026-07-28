@@ -298,6 +298,7 @@ def phase4() -> None:
             {
                 "role": "assistant",
                 "content": [
+                    {"type": "thinking", "thinking": "I should open server.py first."},
                     {"type": "tool_use", "name": "Read", "input": {"path": "server.py"}, "id": "t1"},
                     {"type": "text", "text": "Here is a short overview of the API routes."},
                 ],
@@ -315,10 +316,40 @@ def phase4() -> None:
             trace = t.get("trace") or {}
             print(f"  trace tool_calls={len(trace.get('tool_calls') or [])} runs={len(trace.get('runs') or [])}")
             print(f"  first tool: {(trace.get('tool_calls') or [{}])[0].get('name')}")
+            think_msgs = [
+                m
+                for m in (t.get("messages") or [])
+                if isinstance((m.get("meta") or {}).get("thinking"), list)
+                and (m.get("meta") or {}).get("thinking")
+            ]
+            print(f"  thinking messages={len(think_msgs)}")
         again = chat_import.import_cursor(transcripts_dir=td, limit=5, path="")
         print(
             f"Cursor re-import: imported={again.get('imported')} skipped={again.get('skipped')} "
             f"updated={again.get('updated')} (expect imported=0 updated>=1)"
+        )
+
+    # Live bubble DB (thinking) when this machine has Cursor history for the repo
+    import cursor_bubbles
+
+    bubble = cursor_bubbles.list_threads_for_root(ROOT, limit=2)
+    print(
+        f"Bubble DB: ok={bubble.get('ok')} scanned={bubble.get('scanned')} "
+        f"workspaceIds={bubble.get('workspaceIds')} db={bubble.get('dbPath')}"
+    )
+    if bubble.get("threads"):
+        bt = bubble["threads"][0]
+        think_n = sum(
+            1
+            for m in (bt.get("messages") or [])
+            if isinstance((m.get("meta") or {}).get("thinking"), list)
+            and (m.get("meta") or {}).get("thinking")
+        )
+        tool_n = sum(1 for m in (bt.get("messages") or []) if m.get("role") == "tool" or m.get("tool"))
+        print(
+            f"  sample bubble thread: title={bt.get('title')!r} "
+            f"msgs={len(bt.get('messages') or [])} thinking={think_n} tools={tool_n} "
+            f"externalId={bt.get('externalId')!r}"
         )
 
     slug = chat_import.path_to_cursor_slug(r"C:\Users\Amit\Documents\servo")

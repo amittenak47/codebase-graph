@@ -86,7 +86,10 @@ Hide nodes from the inspector; unhide from the toolbar.
 
 ### Configure Cursor + LangSmith
 
-1. **Cursor transcripts** live under `~/.cursor/projects/<slug>/agent-transcripts/*.jsonl`, where `<slug>` is the scanned graph root path encoded the Cursor way (e.g. `C:\Users\…\Documents\servo` → `c-Users-…-Documents-servo`). Settings → **Knowledge** → **Import Cursor** (or AI panel **Import Cursor**) imports **only that project’s** transcripts into repo-root threads (`path: ""`), and drops previously imported Cursor threads from other repos.
+1. **Cursor sessions** (Settings → **Knowledge** → **Import Cursor**, or AI panel **Import Cursor**):
+   - **Primary:** Cursor’s internal chat DB (`%APPDATA%/Cursor/User/globalStorage/state.vscdb` on Windows) — same bubble store as [cursor-history](https://github.com/S2thend/cursor-history). This includes **thinking** (`thinking.text`) and per-step **tool** calls (`toolFormerData`), ordered like the live chat.
+   - **Fallback:** `~/.cursor/projects/<slug>/agent-transcripts/*.jsonl` (redacted export; usually no thinking). `<slug>` is the scanned graph root encoded the Cursor way (e.g. `C:\Users\…\Documents\servo` → `c-Users-…-Documents-servo`).
+   - Imports only that project’s sessions into repo-root threads (`path: ""`), and drops previously imported Cursor threads from other repos. Re-import upgrades older JSONL threads to bubble threads when the same composer UUID is found.
 2. **LangSmith** (pull-import + optional push-tracing):
    - Settings → **Knowledge** → paste **API key** + **project** name (must match a LangSmith tracing project / session name exactly, e.g. from the LangSmith Projects list). Or set `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT`.
    - **Save config**, then **Validate** — should report `LangSmith OK`, the resolved project, and an optional sample run name.
@@ -97,10 +100,10 @@ Hide nodes from the inspector; unhide from the toolbar.
 
 - Root Cursor imports appear in **every** AI tab (Inspector file AI and Assistant Ask), marked **cursor** + **shared** when you are on a file.
 - Sidebar filters: **All / Local / Cursor / LangSmith**.
-- Messages render as readable text (not raw JSON). Tool calls are mini-cards with expandable input/output; an eye icon shows leftover metadata.
-- Timestamps from Cursor `<timestamp>` tags appear on messages and thread rows; titles prefer the first user query (not the UUID filename).
+- Messages render as readable text (not raw JSON). **Reasoning** and **Tool** mini-cards stay in chronological order inside each assistant turn (thinking → tools → reply, as Cursor stored them). An eye icon shows leftover metadata.
+- Timestamps from Cursor bubbles / `<timestamp>` tags appear on messages and thread rows; titles prefer the composer name or first user query (not the UUID filename).
 - File-local threads stay path-scoped. New / Send always write to the current path (or the shared thread’s home path if you reply inside a shared Cursor thread).
-- Re-import refreshes existing Cursor threads by `externalId` (`cursor:<abspath>`) and skips LangSmith dupes (`langsmith:<runId>`).
+- Re-import refreshes Cursor threads by `externalId` (`cursor:composer:<uuid>` or legacy `cursor:<abspath>`) and skips LangSmith dupes (`langsmith:<runId>`).
 
 ### Branch invariance + git badges
 

@@ -1,5 +1,9 @@
 """Import Cursor agent transcripts and LangSmith runs into chats.json (byPath).
 
+Primary Cursor source (when a graph root is set): Cursor globalStorage
+`state.vscdb` bubbles (`thinking.text` + `toolFormerData`) via cursor_bubbles —
+same store as cursor-history. Fallback / supplement: agent-transcripts JSONL.
+
 Cursor JSONL shape (agent transcripts):
   {"role":"user"|"assistant","message":{"content":[{"type":"text","text":"..."},{"type":"tool_use",...}]}}
 
@@ -17,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import cursor_bubbles
 import notes_store
 
 TOOL_DIR = Path(__file__).resolve().parent
@@ -265,6 +270,23 @@ def _event_to_messages(ev: dict[str, Any]) -> list[dict[str, Any]]:
             meta.setdefault("event", {})[k] = v
 
     out: list[dict[str, Any]] = []
+
+    # Emit thinking as its own message so the UI can interleave it with tools.
+    thinking_bits = meta.get("thinking") if isinstance(meta.get("thinking"), list) else []
+    if thinking_bits and role == "assistant":
+        think_meta = {k: v for k, v in meta.items() if k != "thinking"}
+        think_meta["thinking"] = thinking_bits
+        out.append(
+            {
+                "role": "assistant",
+                "content": "",
+                **({"at": at} if at else {}),
+                "meta": think_meta,
+            }
+        )
+        # Avoid duplicating thinking on the text/tool message
+        meta = {k: v for k, v in meta.items() if k != "thinking"}
+
     if text or role == "user" or (tools and role == "assistant"):
         out.append(
             {
@@ -295,6 +317,65 @@ def _event_to_messages(ev: dict[str, Any]) -> list[dict[str, Any]]:
             else:
                 out.append({"role": "assistant", "content": "", "tools": extra_tools})
     return out
+
+
+_COMPOSER_UUID_RE = re.compile(
+    r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+
+
+def _composer_id_from_path(path: Path | str) -> str | None:
+    """Extract composer/session UUID from an agent-transcripts path when present."""
+    text = str(path).replace("\\", "/")
+    matches = _COMPOSER_UUID_RE.findall(text)
+    return matches[-1].lower() if matches else None
+
+
+def _upsert_thread(
+    chats: dict[str, Any],
+    path_key: str,
+    thread: dict[str, Any],
+    known: dict[str, tuple[str, int]],
+) -> str:
+    """Insert or replace a thread by externalId. Returns 'imported' | 'updated' | 'skipped'."""
+    eid = thread.get("externalId")
+    if not isinstance(eid, str) or not eid:
+        return "skipped"
+    threads = _ensure_path_threads(chats, path_key)
+    if eid in known:
+        home, idx = known[eid]
+        home_list = _ensure_path_threads(chats, home)
+        if 0 <= idx < len(home_list):
+            prev = home_list[idx] if isinstance(home_list[idx], dict) else {}
+            thread["id"] = prev.get("id") or thread.get("id") or _new_id()
+            home_list[idx] = thread
+            return "updated"
+        return "skipped"
+
+    # Also replace legacy JSONL imports for the same composer UUID.
+    composer_id = thread.get("composerId")
+    if isinstance(composer_id, str) and composer_id:
+        for i, existing in enumerate(list(threads)):
+            if not isinstance(existing, dict) or existing.get("source") != "cursor":
+                continue
+            prev_eid = str(existing.get("externalId") or "")
+            prev_cid = existing.get("composerId") or _composer_id_from_path(prev_eid)
+            if prev_cid and str(prev_cid).lower() == str(composer_id).lower():
+                thread["id"] = existing.get("id") or thread.get("id") or _new_id()
+                # Drop old externalId from known map
+                if prev_eid in known:
+                    del known[prev_eid]
+                threads[i] = thread
+                known[eid] = (path_key, i)
+                return "updated"
+
+    thread["id"] = thread.get("id") or _new_id()
+    threads.insert(0, thread)
+    known[eid] = (path_key, 0)
+    for k, (pk, i) in list(known.items()):
+        if pk == path_key and k != eid:
+            known[k] = (pk, i + 1)
+    return "imported"
 
 
 def _parse_transcript_jsonl(
@@ -350,6 +431,7 @@ def _parse_transcript_jsonl(
         # Keep title readable; timestamp shown separately in the UI.
         display_title = title
 
+    composer_id = _composer_id_from_path(path)
     out = {
         "id": _new_id(),
         "title": display_title or "Imported Cursor thread",
@@ -366,8 +448,11 @@ def _parse_transcript_jsonl(
                 for tc in (m.get("tools") or [])
                 if isinstance(tc, dict)
             ],
+            "source": "cursor-jsonl",
         },
     }
+    if composer_id:
+        out["composerId"] = composer_id
     if repo_root:
         out["repoRoot"] = repo_root
     if cursor_project:
@@ -382,10 +467,11 @@ def import_cursor(
     path: str = "",
     root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Import Cursor JSONL transcripts for the graph repo into chats byPath[path].
+    """Import Cursor sessions for the graph repo into chats byPath[path].
 
-    When ``root`` is set (the scanned graph root), only ~/.cursor/projects/<slug>/
-    agent-transcripts for that path are scanned — not other Cursor workspaces.
+    Prefer Cursor ``state.vscdb`` bubbles (thinking + tools, chronological) when
+    ``root`` is set. Supplement with ``agent-transcripts`` JSONL for sessions
+    not present in the bubble DB (or when only ``transcripts_dir`` is given).
     """
     repo_root_str: str | None = None
     cursor_project: str | None = None
@@ -396,27 +482,65 @@ def import_cursor(
             repo_root_str = str(root)
         cursor_project = path_to_cursor_slug(repo_root_str)
 
+    chats = _load_chats_doc()
+    path_key = path if isinstance(path, str) else ""
+    threads = _ensure_path_threads(chats, path_key)
+    known = _all_external_ids(chats)
+    imported = 0
+    skipped = 0
+    updated = 0
+    removed = 0
+    bubble_scanned = 0
+    bubble_error: str | None = None
+    bubble_composer_ids: set[str] = set()
+
+    # Drop previously imported Cursor threads that belong to other repos.
+    if repo_root_str:
+        kept: list[dict[str, Any]] = []
+        for t in threads:
+            if not isinstance(t, dict):
+                continue
+            if t.get("source") == "cursor" and not _thread_belongs_to_root(t, repo_root_str):
+                removed += 1
+                continue
+            kept.append(t)
+        threads = kept
+        chats["byPath"][path_key] = threads
+        known = _all_external_ids(chats)
+
+    # --- Primary: globalStorage bubbles (thinking.text + toolFormerData) ---
+    if repo_root_str and not transcripts_dir:
+        bubble_res = cursor_bubbles.list_threads_for_root(repo_root_str, limit=limit)
+        if bubble_res.get("ok"):
+            for thread in bubble_res.get("threads") or []:
+                if not isinstance(thread, dict):
+                    continue
+                bubble_scanned += 1
+                cid = thread.get("composerId")
+                if isinstance(cid, str) and cid:
+                    bubble_composer_ids.add(cid.lower())
+                if repo_root_str:
+                    thread["repoRoot"] = repo_root_str
+                if cursor_project:
+                    thread["cursorProject"] = cursor_project
+                thread = _attach_git(thread, repo_root_str)
+                status = _upsert_thread(chats, path_key, thread, known)
+                if status == "imported":
+                    imported += 1
+                elif status == "updated":
+                    updated += 1
+                else:
+                    skipped += 1
+            threads = _ensure_path_threads(chats, path_key)
+        else:
+            bubble_error = str(bubble_res.get("error") or "bubble import failed")
+
+    # --- Fallback / supplement: agent-transcripts JSONL ---
     roots: list[Path] = []
     if transcripts_dir:
         roots.append(Path(transcripts_dir).expanduser())
     elif root:
         roots = cursor_transcript_dirs_for_root(root)
-        if not roots:
-            return {
-                "ok": False,
-                "error": (
-                    f"No Cursor agent-transcripts found for this repo "
-                    f"({cursor_project or repo_root_str}). Open the folder in Cursor first."
-                ),
-                "imported": 0,
-                "updated": 0,
-                "skipped": 0,
-                "removed": 0,
-                "path": path if isinstance(path, str) else "",
-                "root": repo_root_str,
-                "cursorProject": cursor_project,
-                "scanned": 0,
-            }
     else:
         # Legacy fallback: newest projects (avoid when a graph root is known).
         cursor_projects = Path.home() / ".cursor" / "projects"
@@ -439,34 +563,45 @@ def import_cursor(
         if len(files) >= limit:
             break
 
-    chats = _load_chats_doc()
-    path_key = path if isinstance(path, str) else ""
-    threads = _ensure_path_threads(chats, path_key)
-    known = _all_external_ids(chats)
-    imported = 0
-    skipped = 0
-    updated = 0
-    removed = 0
-
-    # Drop previously imported Cursor threads that belong to other repos.
-    if repo_root_str:
-        kept: list[dict[str, Any]] = []
-        for t in threads:
-            if not isinstance(t, dict):
-                continue
-            if t.get("source") == "cursor" and not _thread_belongs_to_root(t, repo_root_str):
-                removed += 1
-                continue
-            kept.append(t)
-        threads = kept
-        chats["byPath"][path_key] = threads
-        known = _all_external_ids(chats)
+    # If neither bubbles nor JSONL yielded anything and we expected a root, error.
+    if (
+        repo_root_str
+        and not transcripts_dir
+        and bubble_scanned == 0
+        and not files
+        and bubble_error
+    ):
+        return {
+            "ok": False,
+            "error": (
+                f"{bubble_error}. Also no agent-transcripts for "
+                f"({cursor_project or repo_root_str})."
+            ),
+            "imported": 0,
+            "updated": 0,
+            "skipped": 0,
+            "removed": removed,
+            "path": path_key,
+            "root": repo_root_str,
+            "cursorProject": cursor_project,
+            "scanned": 0,
+            "bubbleScanned": 0,
+        }
 
     for fp in files[:limit]:
+        composer_id = _composer_id_from_path(fp)
+        # Prefer bubble-enriched thread when we already imported this composer.
+        if composer_id and composer_id.lower() in bubble_composer_ids:
+            skipped += 1
+            continue
         try:
             eid = f"cursor:{fp.resolve().as_posix()}"
         except OSError:
             eid = f"cursor:{fp.as_posix()}"
+        # Skip JSONL if a bubble thread for the same composer already exists under known ids.
+        if composer_id and f"cursor:composer:{composer_id}" in known:
+            skipped += 1
+            continue
         thread = _parse_transcript_jsonl(
             fp,
             external_id=eid,
@@ -476,26 +611,15 @@ def import_cursor(
         if not thread:
             continue
         thread = _attach_git(thread, repo_root_str)
-        if eid in known:
-            # Refresh content in place so format fixes apply on re-import.
-            home, idx = known[eid]
-            home_list = _ensure_path_threads(chats, home)
-            if 0 <= idx < len(home_list):
-                prev = home_list[idx] if isinstance(home_list[idx], dict) else {}
-                thread["id"] = prev.get("id") or thread["id"]
-                home_list[idx] = thread
-                updated += 1
-            else:
-                skipped += 1
-            continue
-        threads.insert(0, thread)
-        known[eid] = (path_key, 0)
-        # Shift indices for this path after insert
-        for k, (pk, i) in list(known.items()):
-            if pk == path_key and k != eid:
-                known[k] = (pk, i + 1)
-        imported += 1
+        status = _upsert_thread(chats, path_key, thread, known)
+        if status == "imported":
+            imported += 1
+        elif status == "updated":
+            updated += 1
+        else:
+            skipped += 1
 
+    threads = _ensure_path_threads(chats, path_key)
     chats["byPath"][path_key] = threads[:200]
     notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
     # Return the UI hot set so the client does not need a second PUT.
@@ -512,7 +636,10 @@ def import_cursor(
         "root": repo_root_str,
         "cursorProject": cursor_project,
         "chats": chats,
-        "scanned": len(files),
+        "scanned": bubble_scanned + len(files),
+        "bubbleScanned": bubble_scanned,
+        "jsonlScanned": len(files),
+        **({"bubbleError": bubble_error} if bubble_error else {}),
     }
 
 

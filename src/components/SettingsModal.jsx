@@ -1260,7 +1260,7 @@ export default function SettingsModal({
               </legend>
 
               <SectionHead
-                tip="Cursor: import only ~/.cursor/projects/<slug> agent-transcripts for the scanned graph root. LangSmith: pull project runs for browse/Trace. Re-import refreshes Cursor by id and drops threads from other repos; LangSmith skips duplicates. Validate checks key + project."
+                tip="Cursor: prefer state.vscdb bubbles (thinking + tools) for the scanned graph root; fall back to agent-transcripts JSONL. LangSmith: pull project runs for browse/Trace. Re-import refreshes Cursor by id and drops threads from other repos; LangSmith skips duplicates. Validate checks key + project."
                 desc="Bring Cursor / LangSmith history for this graph repo into the AI tab."
               >
                 Chat import

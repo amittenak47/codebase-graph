@@ -295,18 +295,41 @@ function renderBlock(b, opts = {}) {
   return <TextBubble key={b.key} block={b} embedded={opts.embedded} />;
 }
 
+/** Group consecutive tool blocks so ToolGroup still works, but keep thinking/text interleaved. */
+function chunkBlocksChronologically(blocks) {
+  const chunks = [];
+  let tools = [];
+  const flushTools = () => {
+    if (!tools.length) return;
+    chunks.push({ kind: "tools", tools, key: tools[0]?.key || `tools-${chunks.length}` });
+    tools = [];
+  };
+  for (const b of blocks) {
+    if (b.kind === "tool") {
+      tools.push(b);
+      continue;
+    }
+    flushTools();
+    chunks.push(b);
+  }
+  flushTools();
+  return chunks;
+}
+
 function AssistantTurn({ turn, blocks }) {
-  const toolBlocks = useMemo(() => blocks.filter((b) => b.kind === "tool"), [blocks]);
-  const proseBlocks = useMemo(
-    () => blocks.filter((b) => b.kind !== "tool"),
+  const toolCount = useMemo(() => blocks.filter((b) => b.kind === "tool").length, [blocks]);
+  const reasoningCount = useMemo(
+    () => blocks.filter((b) => b.kind === "reasoning").length,
     [blocks]
   );
-  const toolCount = toolBlocks.length;
-  const textBlocks = proseBlocks.filter((b) => b.kind !== "reasoning");
-  const reasoningBlocks = proseBlocks.filter((b) => b.kind === "reasoning");
+  const textBlocks = useMemo(
+    () => blocks.filter((b) => b.kind === "text" || (b.kind !== "tool" && b.kind !== "reasoning")),
+    [blocks]
+  );
   const combinedText = textBlocks.map((b) => b.text).filter(Boolean).join("\n\n");
+  const chronoChunks = useMemo(() => chunkBlocksChronologically(blocks), [blocks]);
   // Plain prose replies stay fully open — collapse only helps for tool/reasoning turns.
-  const collapsible = toolCount > 0 || reasoningBlocks.length > 0;
+  const collapsible = toolCount > 0 || reasoningCount > 0;
   const [open, setOpen] = useState(!collapsible || toolCount < 6);
   const showBody = !collapsible || open;
   const toggle = () => {
@@ -328,8 +351,16 @@ function AssistantTurn({ turn, blocks }) {
               aria-expanded={open}
             >
               Assistant
-              {!open && toolCount ? (
-                <span className="ai-turn-count muted"> · {toolCount} tools</span>
+              {!open && (toolCount || reasoningCount) ? (
+                <span className="ai-turn-count muted">
+                  {" "}
+                  · {[
+                    reasoningCount ? `${reasoningCount} reasoning` : null,
+                    toolCount ? `${toolCount} tools` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
               ) : null}
             </button>
           ) : (
@@ -342,17 +373,26 @@ function AssistantTurn({ turn, blocks }) {
       </div>
       {showBody ? (
         <div className="ai-turn-blocks">
-          {proseBlocks.map((b) =>
-            renderBlock(b, { embedded: b.kind !== "reasoning" })
-          )}
-          {toolBlocks.length ? <ToolGroup tools={toolBlocks} /> : null}
+          {chronoChunks.map((chunk) => {
+            if (chunk.kind === "tools") {
+              return <ToolGroup key={chunk.key} tools={chunk.tools} />;
+            }
+            return renderBlock(chunk, { embedded: chunk.kind !== "reasoning" });
+          })}
         </div>
       ) : (
         <p className="ai-msg-preview muted">
           {textBlocks.some((b) => b.text?.trim())
             ? previewText(combinedText, 220)
-            : toolCount
-              ? `${toolCount} tool call${toolCount === 1 ? "" : "s"} — expand to view`
+            : toolCount || reasoningCount
+              ? [
+                  reasoningCount ? `${reasoningCount} reasoning` : null,
+                  toolCount
+                    ? `${toolCount} tool call${toolCount === 1 ? "" : "s"}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") + " — expand to view"
               : "Collapsed — expand to view"}
         </p>
       )}

@@ -310,6 +310,45 @@ export function expandMessageBlocks(msg) {
     return blocks;
   }
 
+  // Prefer explicit chronological parts when the importer stored them
+  // (bubble import: thinking → text → tool as separate messages; or content parts).
+  const orderedParts = Array.isArray(msg.parts) ? msg.parts : null;
+  if (orderedParts && orderedParts.length) {
+    for (const part of orderedParts) {
+      if (!part || typeof part !== "object") continue;
+      const kind = part.kind || part.type;
+      if (kind === "thinking" || kind === "reasoning") {
+        const think = scrubRedacted(String(part.text || part.thinking || ""));
+        if (!isDisplayableText(think)) continue;
+        blocks.push({ kind: "reasoning", role: "assistant", text: think, at: part.at || n.at, meta: {} });
+      } else if (kind === "tool") {
+        const tool = part.tool || part;
+        if (!tool || typeof tool !== "object") continue;
+        blocks.push({
+          kind: "tool",
+          role: "tool",
+          name: tool.name || "tool",
+          tool,
+          at: part.at || n.at,
+          meta: {},
+        });
+      } else if (kind === "text" || part.text) {
+        const text = scrubRedacted(String(part.text || ""));
+        if (!isDisplayableText(text) && !n.pinned) continue;
+        blocks.push({
+          kind: "text",
+          role: n.role,
+          text,
+          at: part.at || n.at,
+          meta: n.meta,
+          pinned: n.pinned,
+        });
+      }
+    }
+    if (blocks.length) return blocks;
+  }
+
+  // Default: reasoning, then visible text, then tools (JSONL / local chat shape).
   for (const think of n.reasoning || []) {
     if (!isDisplayableText(think)) continue;
     blocks.push({
