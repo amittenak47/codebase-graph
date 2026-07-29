@@ -60,6 +60,7 @@ export default function App() {
     if (!Number.isFinite(raw) || raw < 280) return fallback;
     return Math.min(1600, raw);
   });
+  const appShellRef = useRef(null);
   const [bookmarks, setBookmarks] = useState([]);
   const [stageMode, setStageMode] = useState("graph"); // 'graph' | 'workspace'
   const [openPanes, setOpenPanes] = useState([]); // { id, kind: 'file'|'graph'|'assistant', path?, spanRow?, subTab? }[]
@@ -230,6 +231,13 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("codebase-graph-inspector-width", String(inspectorWidth));
   }, [inspectorWidth]);
+
+  /** Live drag updates CSS only — avoids re-rendering heavy inspector panes every pointermove. */
+  const onInspectorWidthChange = useCallback((w, { commit = false } = {}) => {
+    const width = Math.min(1600, Math.max(320, w));
+    appShellRef.current?.style.setProperty("--inspector-width", `${width}px`);
+    if (commit) setInspectorWidth(width);
+  }, []);
 
   const persistChats = useCallback(async (next) => {
     // Do not merge localStorage backup here — that resurrects threads just deleted.
@@ -1148,6 +1156,7 @@ export default function App() {
 
   return (
     <div
+      ref={appShellRef}
       className={`app cg-app${leftRailCollapsed ? " left-collapsed" : ""}${
         inspectorCollapsed ? " inspector-collapsed" : ""
       }`}
@@ -1288,7 +1297,7 @@ export default function App() {
           collapsed={inspectorCollapsed}
           onCollapsedChange={setInspectorCollapsed}
           width={inspectorWidth}
-          onWidthChange={setInspectorWidth}
+          onWidthChange={onInspectorWidthChange}
           isBookmarked={isBookmarked(selectedPath)}
           onToggleBookmark={() => {
             const name =

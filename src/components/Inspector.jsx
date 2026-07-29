@@ -213,8 +213,17 @@ export default function Inspector({
   const selectionBarRef = useRef(null);
   const didDragEdgeRef = useRef(false);
   const edgeListenersRef = useRef(null);
+  const inspectorRef = useRef(null);
+  const dragWidthRef = useRef(null);
+  const [isResizing, setIsResizing] = useState(false);
   /** When true, fileContent changed from the editor itself — skip setValue. */
   const skipEditorSyncRef = useRef(false);
+
+  const endInspectorResize = useCallback(() => {
+    setIsResizing(false);
+    document.documentElement.classList.remove("is-inspector-resizing");
+    inspectorRef.current?.style.removeProperty("--ai-msgs-frozen-w");
+  }, []);
 
   const clearEdgeListeners = useCallback(() => {
     const L = edgeListenersRef.current;
@@ -223,7 +232,12 @@ export default function Inspector({
     window.removeEventListener("pointerup", L.onUp);
     window.removeEventListener("pointercancel", L.onUp);
     edgeListenersRef.current = null;
-  }, []);
+    if (dragWidthRef.current != null) {
+      onWidthChange?.(dragWidthRef.current, { commit: true });
+      dragWidthRef.current = null;
+    }
+    endInspectorResize();
+  }, [endInspectorResize, onWidthChange]);
 
   useEffect(() => () => clearEdgeListeners(), [clearEdgeListeners]);
 
@@ -270,9 +284,19 @@ export default function Inspector({
         if (e.pointerId !== pointerId) return;
         const dx = startX - e.clientX;
         if (Math.abs(dx) < RESIZE_DRAG_PX && !didDragEdgeRef.current) return;
-        didDragEdgeRef.current = true;
+        const nextW = clampInspectorWidth(startW + dx);
+        dragWidthRef.current = nextW;
+        if (!didDragEdgeRef.current) {
+          didDragEdgeRef.current = true;
+          setIsResizing(true);
+          document.documentElement.classList.add("is-inspector-resizing");
+          const msgs = inspectorRef.current?.querySelector(".ai-messages");
+          if (msgs?.clientWidth) {
+            inspectorRef.current.style.setProperty("--ai-msgs-frozen-w", `${msgs.clientWidth}px`);
+          }
+        }
         e.preventDefault();
-        onWidthChange?.(clampInspectorWidth(startW + dx));
+        onWidthChange?.(nextW, { live: true });
       };
 
       const onUp = (e) => {
@@ -783,7 +807,11 @@ export default function Inspector({
   }
 
   return (
-    <aside className="inspector is-ide" aria-label="Inspector">
+    <aside
+      ref={inspectorRef}
+      className={`inspector is-ide${isResizing ? " is-resizing" : ""}`}
+      aria-label="Inspector"
+    >
       <button
         type="button"
         className="inspector-collapse-edge"
@@ -1016,7 +1044,9 @@ export default function Inspector({
           </div>
         </div>
 
-        <div className="inspector-body ide-body">
+        <div className="inspector-main">
+          {isResizing ? <div className="inspector-resize-shield" aria-hidden="true" /> : null}
+          <div className="inspector-body ide-body">
           {tab === "overview" && (
             <div className="ide-pane ide-overview-pane">
               <OverviewDashboard
@@ -1314,6 +1344,7 @@ export default function Inspector({
               />
             </div>
           )}
+        </div>
         </div>
       </div>
 

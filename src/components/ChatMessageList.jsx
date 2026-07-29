@@ -26,6 +26,7 @@ function useExceedsLines(ref, { maxLines = 1, enabled = true, deps = [] } = {}) 
     }
 
     const measure = () => {
+      if (document.documentElement.classList.contains("is-inspector-resizing")) return;
       const cs = getComputedStyle(el);
       let lineHeight = parseFloat(cs.lineHeight);
       if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
@@ -410,6 +411,7 @@ export default function ChatMessageList({
   trace = null,
   TraceBlock,
   thinking = false,
+  threadId = null,
 }) {
   const turns = useMemo(() => groupMessagesForDisplay(messages), [messages]);
   const hasInlineTools = useMemo(
@@ -418,6 +420,17 @@ export default function ChatMessageList({
   );
   const listRef = useRef(null);
   const thinkingRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const jump = () => {
+      el.scrollTop = el.scrollHeight;
+    };
+    jump();
+    const raf = requestAnimationFrame(jump);
+    return () => cancelAnimationFrame(raf);
+  }, [threadId, messages.length, turns.length]);
 
   useEffect(() => {
     if (!thinking) return;

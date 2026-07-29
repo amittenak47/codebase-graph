@@ -910,6 +910,7 @@ export default function AiChatPanel({
             ) : null}
             {active ? (
               <ChatMessageList
+                threadId={activeId}
                 messages={active.messages || []}
                 trace={active.trace}
                 TraceBlock={TraceBlock}
