@@ -5,6 +5,7 @@
 
 const TS_RE = /<timestamp>\s*([\s\S]*?)\s*<\/timestamp>/i;
 const QUERY_RE = /<user_query>\s*([\s\S]*?)\s*<\/user_query>/i;
+const THINK_TAG_RE = /<think\b[^>]*>([\s\S]*?)<\/think>/gi;
 
 export function extractTimestamp(text) {
   if (!text || typeof text !== "string") return null;
@@ -280,6 +281,17 @@ export function normalizeMessage(msg) {
       : [];
 
   text = scrubRedacted(text);
+  const peeled = [];
+  if (typeof text === "string" && /<think\b/i.test(text)) {
+    THINK_TAG_RE.lastIndex = 0;
+    text = text
+      .replace(THINK_TAG_RE, (_, inner) => {
+        const t = String(inner || "").trim();
+        if (t) peeled.push(t);
+        return "";
+      })
+      .trim();
+  }
 
   return {
     role: msg.role || "assistant",
@@ -289,7 +301,7 @@ export function normalizeMessage(msg) {
     meta,
     name: msg.name || "",
     pinned: Boolean(msg.pinned),
-    reasoning: (reasoning || []).map(scrubRedacted).filter(isDisplayableText),
+    reasoning: [...reasoning, ...peeled].map(scrubRedacted).filter(isDisplayableText),
   };
 }
 

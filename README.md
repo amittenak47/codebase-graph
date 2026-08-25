@@ -11,14 +11,14 @@ smarter AI context.
 
 - **React + Vite** — app shell and inspector
 - **SVG graph** — in-place expand (camera preserved)
-- **`generate.py`** — one-shot tree index → `data.json`
+- **`generate.py`** — one-shot tree index → `workspaces/<slug>/data.json`
 - **`server.py`** — static files + sandboxed APIs + CRG bridge
 - **code-review-graph** — structural index (calls/imports/tests) via `.venv`
 
 ## Quick start
 
 ```bash
-# Index a repo (writes data.json)
+# Index a repo (writes workspaces/<slug>/data.json; other repos stay put)
 python generate.py --root /path/to/repo
 
 # Optional: structural graph (recommended for large repos)
@@ -36,7 +36,7 @@ npm install
 npm run dev
 ```
 
-Open the URL Vite prints (usually http://127.0.0.1:5173). In **Settings → Structural backend**, click **Build graph** (first build of a huge monorepo can take minutes). Optional: **Semantic backend** (CRG Embed or claude-context) and **Serena** refine — see [`docs/USAGE.md`](docs/USAGE.md).
+Open the URL Vite prints (usually http://127.0.0.1:5173). **Settings → Workspace → Scanned repo** lists known roots and **Open** switches without swapping files. In **Settings → Indexing**, click **Build graph** (first build of a huge monorepo can take minutes). Optional: **Semantic backend** (CRG Embed or claude-context) and **Serena** refine — see [`docs/USAGE.md`](docs/USAGE.md).
 
 ### Production-style
 
@@ -64,7 +64,9 @@ Progress / roadmap on this branch: [`docs/STATUS.md`](docs/STATUS.md).
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/meta` | Root path / stats |
+| GET | `/api/meta` | Root path / stats / active workspace |
+| GET | `/api/workspaces` | Current + known scanned repos |
+| POST | `/api/workspaces/open` | Activate a repo (`regenerate` rebuilds the tree) |
 | GET/PUT | `/api/notes` | Load/save notes object |
 | GET/PUT | `/api/file?path=` / body `{path,content}` | Load/save UTF-8 file under repo root |
 | GET/PUT | `/api/chats` | Path-scoped AI threads |
@@ -77,7 +79,7 @@ Progress / roadmap on this branch: [`docs/STATUS.md`](docs/STATUS.md).
 | GET | `/api/crg/relations?path=` | One-hop file edges for overlay |
 | GET | `/api/crg/context?path=` | Compact AI context string |
 
-Paths are sandboxed to `root_path` in `data.json`.
+Paths are sandboxed to `root_path` in the active workspace `data.json`. Graph, notes, chats, and branch caches live under `workspaces/<slug>/` in this tool folder (one folder per scanned repo). CRG stays in each repo’s `.code-review-graph/`.
 
 ## Later (deferred)
 

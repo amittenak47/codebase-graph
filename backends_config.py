@@ -38,6 +38,7 @@ DEFAULTS: dict[str, Any] = {
         "guardian_url": "",
         "guardian_provider": "",
         "guidelines_dir": "",  # or set GRANITE_GUIDELINES_DIR / absolute path to external guidelines/
+        "reasoning_effort": "off",  # off | low | medium | high — independent of chat
     },
     "github": {
         "token": "",

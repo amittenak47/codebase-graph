@@ -203,10 +203,12 @@ export default function App() {
       .catch((err) => setError(err.message));
   }, []);
 
-  const reloadGraph = useCallback(async () => {
-    const [data, git] = await Promise.all([
+  const reloadGraph = useCallback(async ({ remount = false } = {}) => {
+    const [data, git, n, c] = await Promise.all([
       fetchData(),
       fetchGitStatus().catch(() => null),
+      remount ? fetchNotes().catch(() => ({})) : Promise.resolve(null),
+      remount ? fetchChats().catch(() => emptyChats()) : Promise.resolve(null),
     ]);
     setTree(data.tree);
     setRootName(data.root_name || data.tree?.name || "repo");
@@ -220,6 +222,30 @@ export default function App() {
         short: git.short || (git.commit || "").slice(0, 7),
       });
     }
+    if (remount) {
+      setNotes(n || {});
+      setChats(normalizeChatsDocument(c?.byPath ? c : emptyChats(), { mergeBackup: false }));
+      setSelectedPath("");
+      setSelectedSegments([]);
+      setSelectedKind("dir");
+      setFocusPath("");
+      setExpanded(new Set([""]));
+      setHidden(new Set());
+      setPageByPath({});
+      setOverrides({});
+      setOpenPanes([]);
+      setActivePaneId(null);
+      setRelationEdges([]);
+      setGraphMode("files");
+      setStructuralGraph(null);
+      setStructuralError("");
+      setStructuralOriginFocus(null);
+      setPendingFocusSymbol(null);
+      setStageMode("graph");
+    }
+    document.title = `${data.root_name || "Repo"} · Codebase Graph`;
+    const key = data.root_name || data.tree?.name || "repo";
+    if (remount) setBookmarks(loadBookmarks(key));
     return data;
   }, []);
 
@@ -1346,6 +1372,7 @@ export default function App() {
         onRefreshChats={refreshChats}
         onApplyServerChats={applyServerChats}
         onGraphReload={reloadGraph}
+        onWorkspaceReload={() => reloadGraph({ remount: true })}
         onSaved={({ ui }) => {
           if (ui) setUiSettings(ui);
         }}

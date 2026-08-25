@@ -40,9 +40,23 @@ Branch: `feature/notes-agents`
 
 ### Git branches (this pass)
 - Confirm-gated **Stash** / **Fetch** / **Rebase** + safer **Switch** (optional auto-stash) in Settings → GitHub
-- Per-branch graph cache under `graphs/<branch>/<sha>/` (`data.json` + optional CRG); switch loads cache or regenerates
+- Per-branch graph cache under `workspaces/<slug>/graphs/<branch>/<sha>/` (`data.json` + optional CRG); switch loads cache or regenerates
 - Inspector Code **History** dropdown → `git log --follow` / `git show` (read-only, no graph swap)
 - Notes/chats stamped with `git: { branch, commit }`; badges; AI/Notes filters for current vs all branches; orphan path notes list
+
+### Per-repo workspaces
+- Graph, notes, chats, snapshots, and branch caches live under `workspaces/<slug>/` (tool folder, gitignored)
+- First start migrates leftover tool-root `data.json` / `notes.db` / `graphs/` / `snapshots/` into the slug for that `root_path`
+- `generate.py --root` and Settings → Workspace → **Scanned repo** → Open share `POST /api/workspaces/open`
+- CRG index still lives in each scanned repo’s `.code-review-graph/`
+
+### Reasoning effort (chat + document)
+- Chat: composer **Reasoning** + Settings → AI (same store). `Dirk-Qwen3.8-…` matches the Qwen3 heuristic.
+- Document job: own **Reasoning** row under Run job — does not inherit chat. Only sent when the generator looks like a reasoning model; quality gate never gets it.
+- llama.cpp: `reasoning_effort` + `chat_template_kwargs`; Ollama: `think`; OpenAI: `reasoning_effort` (no temperature). Reply `reasoning_content` / `<think>` shown in chat, stripped from notes.
+
+### CRG CLI on Windows
+- Bridge prefers `python -m code_review_graph`. The venv `code-review-graph.exe` trampoline often exits 1 with empty output, which showed as **INDEX Not ready — failed to parse status**.
 
 ## Next (planned)
 

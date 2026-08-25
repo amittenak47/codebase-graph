@@ -2,7 +2,7 @@
 """Generate data.json — an exact filesystem tree index for any repository.
 
 Usage:
-  # Point at any repo
+  # Point at any repo (writes workspaces/<slug>/data.json; other repos stay put)
   python generate.py --root /path/to/repo
 
   # Embedded as <repo>/codebase-graph/ — scans the parent repo
@@ -49,6 +49,7 @@ EXCLUDE_NAMES = {
     "coverage",
     # Avoid indexing this tool when it lives inside the scanned tree.
     "codebase-graph",
+    "workspaces",
 }
 
 # Optional path prefixes skipped (posix, relative to scan root). Override with --exclude.
@@ -174,7 +175,7 @@ def main() -> int:
         "--output",
         type=Path,
         default=None,
-        help="Output JSON path (default: ./data.json next to this script)",
+        help="Output JSON path (default: workspaces/<slug>/data.json)",
     )
     parser.add_argument(
         "--exclude",
@@ -196,9 +197,15 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    import workspace as workspace_mod
+
+    workspace_mod.migrate_legacy()
     tool_dir = Path(__file__).resolve().parent
     root = (args.root or detect_root(tool_dir)).resolve()
-    output = (args.output or (tool_dir / "data.json")).resolve()
+    if args.output:
+        output = args.output.resolve()
+    else:
+        output = workspace_mod.paths_for(root).data_path
 
     if not root.is_dir():
         print(f"error: root is not a directory: {root}", file=sys.stderr)
@@ -234,8 +241,11 @@ def main() -> int:
         print("data.json is up to date")
         return 0
 
+    output.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     output.write_text(text, encoding="utf-8")
+    if not args.output:
+        workspace_mod.activate(root)
     try:
         shown = output.relative_to(Path.cwd())
     except ValueError:

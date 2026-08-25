@@ -24,6 +24,8 @@ Serves:
   POST     /api/chats/import           # cursor | langsmith → threads + trace
   POST     /api/langsmith/validate     # check api key + project
   POST     /api/llm/chat               # optional LangSmith wrap when backends.langsmith.tracing
+  GET      /api/workspaces             # current + known scanned repos
+  POST     /api/workspaces/open        # { root, regenerate? }
   GET      /api/meta
   GET      /api/crg/status
   POST     /api/crg/build
@@ -60,6 +62,7 @@ Serves:
   GET      /api/serena/status
   POST     /api/serena/refine
   GET      /api/semantic/search?q=&backend=&limit=  # routes CRG vs claude-context (+ optional Serena refine)
+  GET      /data.json                  # active workspace graph
   Static:  ./dist if present, else project root (and Vite proxies /api in dev)
 """
 
@@ -85,10 +88,12 @@ import document_notes
 import github_notes
 import git_ops
 import branch_cache
+import llm_chat
 import langsmith_bridge
 import notes_store
 import serena_bridge
 import snapshots_store
+import workspace as workspace_mod
 
 TOOL_DIR = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 2_000_000
@@ -132,7 +137,7 @@ def stamp_git_metadata(obj: dict, *, repo: Path | None = None) -> dict:
     if isinstance(existing, dict) and (existing.get("branch") or existing.get("commit")):
         return obj
     try:
-        ref = git_ops.git_ref(repo or ROOT)
+        ref = git_ops.git_ref(repo or root())
     except Exception:  # noqa: BLE001
         return obj
     if not ref.get("commit") and not ref.get("branch"):
@@ -186,44 +191,67 @@ def send_image_bytes(handler: BaseHTTPRequestHandler, path: Path) -> bool:
     return True
 
 
-def load_root() -> Path:
-    data_path = TOOL_DIR / "data.json"
-    if data_path.is_file():
-        try:
-            payload = json.loads(data_path.read_text(encoding="utf-8"))
-            rp = payload.get("root_path")
-            if rp:
-                root = Path(rp).resolve()
-                if root.is_dir():
-                    return root
-        except (OSError, json.JSONDecodeError):
-            pass
-    return TOOL_DIR.resolve()
+def root() -> Path:
+    return workspace_mod.get().root
 
 
-ROOT = load_root()
-NOTES_PATH = TOOL_DIR / "notes.json"
-NOTES_DB_PATH = notes_store.NOTES_DB_PATH
-CHATS_PATH = TOOL_DIR / "chats.json"
+def notes_path() -> Path:
+    return workspace_mod.get().notes_path
+
+
+def notes_db_path() -> Path:
+    return workspace_mod.get().notes_db_path
+
+
+def chats_path() -> Path:
+    return workspace_mod.get().chats_path
+
+
+def data_path() -> Path:
+    return workspace_mod.get().data_path
 
 
 def cursor_project_slug() -> str:
     """Cursor ~/.cursor/projects/<slug> for the scanned repo."""
-    return notes_store.cursor_slug_from_path(ROOT)
+    return notes_store.cursor_slug_from_path(root())
 
 
 def safe_resolve(rel: str) -> Path | None:
     rel = (rel or "").replace("\\", "/").lstrip("/")
+    base = root()
     if rel in ("", "."):
-        return ROOT
+        return base
     if ".." in rel.split("/"):
         return None
-    candidate = (ROOT / rel).resolve()
+    candidate = (base / rel).resolve()
     try:
-        candidate.relative_to(ROOT)
+        candidate.relative_to(base)
     except ValueError:
         return None
     return candidate
+
+
+def send_workspace_json(handler: BaseHTTPRequestHandler, path: Path, *, missing: str) -> None:
+    if not path.is_file():
+        json_response(handler, 404, {"error": missing})
+        return
+    raw = path.read_bytes()
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(raw)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(raw)
+
+
+def _job_blocks_switch() -> str | None:
+    crg = crg_bridge.job_snapshot()
+    if crg.get("running"):
+        return f"CRG job running ({crg.get('op') or 'job'}) — wait or cancel before switching repos"
+    doc = document_notes.job_snapshot()
+    if doc.get("running"):
+        return "document job running — wait before switching repos"
+    return None
 
 
 def json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict) -> None:
@@ -298,7 +326,6 @@ def _format_llm_http_error(
 def proxy_llm_chat(payload: dict) -> dict:
     provider = (payload.get("provider") or "openai").strip().lower()
     base = (payload.get("baseUrl") or "").rstrip("/")
-    api_key = payload.get("apiKey") or ""
     model = payload.get("model") or ""
     messages = payload.get("messages")
     if not isinstance(messages, list) or not messages:
@@ -309,31 +336,10 @@ def proxy_llm_chat(payload: dict) -> dict:
         raise ValueError("baseUrl required")
 
     def _call() -> dict:
-        if provider == "ollama":
-            url = f"{base}/api/chat"
-            body = json.dumps(
-                {
-                    "model": model,
-                    "messages": messages,
-                    "stream": False,
-                }
-            ).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
-        else:
-            # OpenAI-compatible chat completions (openai cloud + local llama.cpp, etc.)
-            url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
-            if base.endswith("/chat/completions"):
-                url = base
-            body = json.dumps(
-                {
-                    "model": model,
-                    "messages": messages,
-                    "temperature": 0.3,
-                }
-            ).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
+        built = llm_chat.build_chat_request(payload)
+        url = built["url"]
+        headers = built["headers"]
+        body = json.dumps(built["body"]).encode("utf-8")
 
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
@@ -355,13 +361,21 @@ def proxy_llm_chat(payload: dict) -> dict:
 
         data = json.loads(raw)
         if provider == "ollama":
-            msg = (data.get("message") or {}).get("content") or ""
-            return {"content": msg, "raw": data}
+            msg = data.get("message") or {}
+            content, reasoning = llm_chat.split_reasoning_from_message(msg, msg.get("content") or "")
+            out = {"content": content, "raw": data}
+            if reasoning:
+                out["reasoning"] = reasoning
+            return out
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError("LLM returned no choices")
-        content = ((choices[0].get("message") or {}).get("content")) or ""
-        return {"content": content, "raw": data}
+        message = choices[0].get("message") or {}
+        content, reasoning = llm_chat.split_reasoning_from_message(message, message.get("content") or "")
+        out = {"content": content, "raw": data}
+        if reasoning:
+            out["reasoning"] = reasoning
+        return out
 
     ls_cfg = backends_config.load_backends().get("langsmith") or {}
     return langsmith_bridge.wrap_llm_call(
@@ -387,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/meta":
             data = {}
-            dp = TOOL_DIR / "data.json"
+            dp = data_path()
             if dp.is_file():
                 try:
                     data = json.loads(dp.read_text(encoding="utf-8"))
@@ -397,18 +411,30 @@ class Handler(BaseHTTPRequestHandler):
                 self,
                 200,
                 {
-                    "root_path": str(ROOT),
-                    "root_name": data.get("root_name") or ROOT.name,
+                    "root_path": str(root()),
+                    "root_name": data.get("root_name") or root().name,
                     "stats": data.get("stats"),
                     "generated_at": data.get("generated_at"),
-                    "git": git_ops.status(ROOT),
+                    "git": git_ops.status(root()),
+                    "workspace": workspace_mod.summary(),
+                },
+            )
+
+        if parsed.path == "/api/workspaces":
+            return json_response(
+                self,
+                200,
+                {
+                    "ok": True,
+                    "current": workspace_mod.summary(),
+                    "workspaces": workspace_mod.list_known(),
                 },
             )
 
         if parsed.path == "/api/notes":
-            if NOTES_PATH.is_file():
+            if notes_path().is_file():
                 try:
-                    notes = json.loads(NOTES_PATH.read_text(encoding="utf-8"))
+                    notes = json.loads(notes_path().read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError) as exc:
                     return json_response(self, 500, {"error": str(exc)})
             else:
@@ -423,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 50
             try:
-                history = notes_store.list_history(key, limit=limit, db_path=NOTES_DB_PATH)
+                history = notes_store.list_history(key, limit=limit, db_path=notes_db_path())
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             return json_response(self, 200, {"key": key, "history": history})
@@ -432,13 +458,13 @@ class Handler(BaseHTTPRequestHandler):
             return json_response(self, 200, {"job": document_notes.job_snapshot()})
 
         if parsed.path == "/api/github/status":
-            return json_response(self, 200, github_notes.status(ROOT))
+            return json_response(self, 200, github_notes.status(root()))
 
         if parsed.path == "/api/github/branches":
-            return json_response(self, 200, github_notes.list_branches(ROOT))
+            return json_response(self, 200, github_notes.list_branches(root()))
 
         if parsed.path == "/api/git/status":
-            return json_response(self, 200, github_notes.git_status(ROOT))
+            return json_response(self, 200, github_notes.git_status(root()))
 
         if parsed.path == "/api/git/file-log":
             qs = parse_qs(parsed.query)
@@ -447,7 +473,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = int((qs.get("limit") or ["20"])[0])
             except ValueError:
                 limit = 20
-            return json_response(self, 200, git_ops.file_log(ROOT, rel, limit=limit))
+            return json_response(self, 200, git_ops.file_log(root(), rel, limit=limit))
 
         if parsed.path == "/api/git/activity":
             qs = parse_qs(parsed.query)
@@ -460,14 +486,14 @@ class Handler(BaseHTTPRequestHandler):
                 buckets = int((qs.get("buckets") or ["12"])[0])
             except ValueError:
                 buckets = 12
-            result = git_ops.activity(ROOT, rel, days=days, buckets=buckets)
+            result = git_ops.activity(root(), rel, days=days, buckets=buckets)
             return json_response(self, 200 if result.get("ok") else 400, result)
 
         if parsed.path == "/api/git/file-show":
             qs = parse_qs(parsed.query)
             rel = unquote((qs.get("path") or [""])[0])
             commit = unquote((qs.get("commit") or [""])[0])
-            result = git_ops.file_show(ROOT, rel, commit)
+            result = git_ops.file_show(root(), rel, commit)
             return json_response(self, 200 if result.get("ok") else 404, result)
 
         if parsed.path == "/api/graphs/caches":
@@ -479,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
             base = unquote((qs.get("base") or ["HEAD"])[0]) or "HEAD"
             if not ref:
                 return json_response(self, 400, {"error": "ref required"})
-            return json_response(self, 200, github_notes.diff_branch(ROOT, ref, base=base))
+            return json_response(self, 200, github_notes.diff_branch(root(), ref, base=base))
 
         if parsed.path == "/api/snapshots":
             return json_response(self, 200, snapshots_store.list_snapshots())
@@ -511,8 +537,8 @@ class Handler(BaseHTTPRequestHandler):
                 cursor_offset = 0
             try:
                 chats = notes_store.ensure_chats_db(
-                    CHATS_PATH,
-                    db_path=NOTES_DB_PATH,
+                    chats_path(),
+                    db_path=notes_db_path(),
                     cursor_limit=cursor_limit,
                     cursor_offset=cursor_offset,
                     cursor_project=cursor_project_slug(),
@@ -533,12 +559,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 offset = 0
             try:
-                notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+                notes_store.ensure_chats_db(chats_path(), db_path=notes_db_path())
                 result = notes_store.search_cursor_threads(
                     query=q,
                     limit=limit,
                     offset=offset,
-                    db_path=NOTES_DB_PATH,
+                    db_path=notes_db_path(),
                     cursor_project=cursor_project_slug(),
                 )
             except OSError as exc:
@@ -552,9 +578,9 @@ class Handler(BaseHTTPRequestHandler):
             if not thread_id:
                 return json_response(self, 400, {"error": "thread required"})
             try:
-                notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+                notes_store.ensure_chats_db(chats_path(), db_path=notes_db_path())
                 found = notes_store.get_chat_thread(
-                    path_key, thread_id, db_path=NOTES_DB_PATH
+                    path_key, thread_id, db_path=notes_db_path()
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
@@ -575,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
                     path_key,
                     thread_id=thread_id,
                     limit=limit,
-                    db_path=NOTES_DB_PATH,
+                    db_path=notes_db_path(),
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
@@ -638,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/crg/status":
             try:
-                payload = crg_bridge.status(ROOT)
+                payload = crg_bridge.status(root())
                 # Ensure job is always present for Settings polling
                 if "job" not in payload:
                     payload["job"] = crg_bridge.job_snapshot()
@@ -655,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 depth = 2
             try:
-                return json_response(self, 200, crg_bridge.impact(ROOT, rel, depth=depth))
+                return json_response(self, 200, crg_bridge.impact(root(), rel, depth=depth))
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -666,7 +692,7 @@ class Handler(BaseHTTPRequestHandler):
             pattern = unquote((qs.get("pattern") or [""])[0])
             symbol = unquote((qs.get("symbol") or qs.get("target") or [""])[0])
             try:
-                return json_response(self, 200, crg_bridge.query(ROOT, pattern, symbol))
+                return json_response(self, 200, crg_bridge.query(root(), pattern, symbol))
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -676,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             rel = unquote((qs.get("path") or [""])[0])
             try:
-                return json_response(self, 200, crg_bridge.one_hop_file_edges(ROOT, rel))
+                return json_response(self, 200, crg_bridge.one_hop_file_edges(root(), rel))
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -686,7 +712,7 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             rel = unquote((qs.get("path") or [""])[0])
             try:
-                text = crg_bridge.compact_context_for_ai(ROOT, rel)
+                text = crg_bridge.compact_context_for_ai(root(), rel)
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200, {"ok": True, "path": rel, "context": text})
@@ -697,9 +723,9 @@ class Handler(BaseHTTPRequestHandler):
             with_body = (qs.get("body") or ["1"])[0] not in ("0", "false", "no")
             try:
                 if with_body:
-                    payload = crg_bridge.blocks_for_file(ROOT, rel)
+                    payload = crg_bridge.blocks_for_file(root(), rel)
                 else:
-                    payload = crg_bridge.symbols_for_file(ROOT, rel)
+                    payload = crg_bridge.symbols_for_file(root(), rel)
                 return json_response(self, 200, payload)
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
@@ -716,7 +742,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 30
             try:
                 return json_response(
-                    self, 200, crg_bridge.search_symbols(ROOT, q, kind=kind, limit=limit)
+                    self, 200, crg_bridge.search_symbols(root(), q, kind=kind, limit=limit)
                 )
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
@@ -727,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             symbol = unquote((qs.get("symbol") or qs.get("target") or [""])[0])
             try:
-                return json_response(self, 200, crg_bridge.trace_symbol(ROOT, symbol))
+                return json_response(self, 200, crg_bridge.trace_symbol(root(), symbol))
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -738,13 +764,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/claude-context/status":
             try:
-                return json_response(self, 200, claude_context_bridge.status(ROOT))
+                return json_response(self, 200, claude_context_bridge.status(root()))
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
 
         if parsed.path == "/api/serena/status":
             try:
-                return json_response(self, 200, serena_bridge.status(ROOT))
+                return json_response(self, 200, serena_bridge.status(root()))
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
 
@@ -759,12 +785,12 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 24
             try:
                 if backend in ("claude-context", "claude_context", "cc"):
-                    payload = claude_context_bridge.search(ROOT, q, limit=limit)
+                    payload = claude_context_bridge.search(root(), q, limit=limit)
                 else:
-                    payload = crg_bridge.search_symbols(ROOT, q, limit=limit)
+                    payload = crg_bridge.search_symbols(root(), q, limit=limit)
                 results = payload.get("results") if isinstance(payload, dict) else []
                 if refine and isinstance(results, list) and results:
-                    refined = serena_bridge.refine_hits(ROOT, results)
+                    refined = serena_bridge.refine_hits(root(), results)
                     payload = {
                         **(payload if isinstance(payload, dict) else {}),
                         "results": refined.get("results") or results,
@@ -779,6 +805,21 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
 
+        if parsed.path == "/data.json":
+            return send_workspace_json(self, data_path(), missing="data.json missing — generate.py --root or Settings → Open")
+        if parsed.path == "/notes.json":
+            np = notes_path()
+            if not np.is_file():
+                body = b"{}\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return send_workspace_json(self, np, missing="notes.json missing")
+
         return self.serve_static(parsed.path)
 
     def do_POST(self) -> None:
@@ -788,6 +829,17 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             return json_response(self, 400, {"error": f"bad json: {exc}"})
+
+        if parsed.path == "/api/workspaces/open":
+            blocked = _job_blocks_switch()
+            if blocked:
+                return json_response(self, 409, {"ok": False, "error": blocked})
+            raw_root = payload.get("root") or payload.get("path")
+            if not isinstance(raw_root, str) or not raw_root.strip():
+                return json_response(self, 400, {"ok": False, "error": "root required"})
+            regenerate = bool(payload.get("regenerate"))
+            result = workspace_mod.open_root(raw_root.strip(), regenerate=regenerate)
+            return json_response(self, 200 if result.get("ok") else 400, result)
 
         if parsed.path == "/api/llm/chat":
             try:
@@ -803,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/crg/build":
             skip_flows = payload.get("skipFlows", True)
             try:
-                result = crg_bridge.start_job(ROOT, "build", skip_flows=bool(skip_flows))
+                result = crg_bridge.start_job(root(), "build", skip_flows=bool(skip_flows))
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -813,7 +865,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/crg/update":
             skip_flows = payload.get("skipFlows", True)
             try:
-                result = crg_bridge.start_job(ROOT, "update", skip_flows=bool(skip_flows))
+                result = crg_bridge.start_job(root(), "update", skip_flows=bool(skip_flows))
             except FileNotFoundError as exc:
                 return json_response(self, 503, {"ok": False, "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
@@ -825,7 +877,7 @@ class Handler(BaseHTTPRequestHandler):
             model = payload.get("model")
             try:
                 result = crg_bridge.start_job(
-                    ROOT,
+                    root(),
                     "embed",
                     provider=provider,
                     model=str(model) if model else None,
@@ -839,7 +891,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/claude-context/index":
             force = bool(payload.get("force"))
             try:
-                return json_response(self, 200, claude_context_bridge.index(ROOT, force=force))
+                return json_response(self, 200, claude_context_bridge.index(root(), force=force))
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
 
@@ -848,7 +900,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(hits, list):
                 return json_response(self, 400, {"error": "hits must be an array"})
             try:
-                return json_response(self, 200, serena_bridge.refine_hits(ROOT, hits))
+                return json_response(self, 200, serena_bridge.refine_hits(root(), hits))
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
 
@@ -861,13 +913,18 @@ class Handler(BaseHTTPRequestHandler):
             if directory is not None and not isinstance(directory, str):
                 return json_response(self, 400, {"error": "directory must be a string"})
             llm = payload.get("llm") if isinstance(payload.get("llm"), dict) else {}
-            # Prefer client LLM settings; fill model from backends.document if empty
+            # Prefer client LLM settings; fill model from backends.document if empty.
+            # Document reasoning is its own backends field — never inherit chat effort.
             doc_cfg = backends_config.load_backends().get("document") or {}
+            llm = {k: v for k, v in llm.items() if k not in ("reasoningEffort", "reasoning_effort")}
             if doc_cfg.get("generator_model") and not llm.get("model"):
                 llm = {**llm, "model": doc_cfg["generator_model"]}
+            doc_effort = str(doc_cfg.get("reasoning_effort") or "").strip().lower()
+            if doc_effort in ("low", "medium", "high"):
+                llm = {**llm, "reasoningEffort": doc_effort}
             try:
                 result = document_notes.start_document_job(
-                    ROOT,
+                    root(),
                     mode=mode,
                     paths=[str(p) for p in paths] if paths else None,
                     directory=directory.strip() if isinstance(directory, str) and directory.strip() else None,
@@ -892,7 +949,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 30
             try:
                 result = github_notes.sync(
-                    ROOT,
+                    root(),
                     types=[str(t) for t in types] if types else None,
                     state=state,
                     limit=limit,
@@ -913,12 +970,12 @@ class Handler(BaseHTTPRequestHandler):
                 # Cache outgoing HEAD graph before leaving the branch.
                 cached_before = None
                 try:
-                    cached_before = branch_cache.save_current(root=ROOT)
+                    cached_before = branch_cache.save_current(root=root())
                 except Exception:  # noqa: BLE001
                     cached_before = None
-                result = github_notes.git_switch(ROOT, branch, stash_if_dirty=stash_if_dirty)
+                result = github_notes.git_switch(root(), branch, stash_if_dirty=stash_if_dirty)
                 if result.get("ok") and refresh_graph:
-                    graph = branch_cache.after_switch(root=ROOT, prefer_cache=True)
+                    graph = branch_cache.after_switch(root=root(), prefer_cache=True)
                     result = {**result, "graph": graph, "cachedBefore": cached_before}
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
@@ -931,7 +988,7 @@ class Handler(BaseHTTPRequestHandler):
                 include_untracked = True
             try:
                 result = git_ops.stash(
-                    ROOT,
+                    root(),
                     message=message,
                     include_untracked=bool(include_untracked),
                 )
@@ -944,7 +1001,7 @@ class Handler(BaseHTTPRequestHandler):
             if prune is None:
                 prune = True
             try:
-                result = git_ops.fetch(ROOT, prune=bool(prune))
+                result = git_ops.fetch(root(), prune=bool(prune))
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 409, result)
@@ -952,14 +1009,14 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/git/rebase":
             onto = payload.get("onto") if isinstance(payload.get("onto"), str) else None
             try:
-                result = git_ops.rebase(ROOT, onto=onto)
+                result = git_ops.rebase(root(), onto=onto)
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 409, result)
 
         if parsed.path == "/api/graphs/cache":
             try:
-                result = branch_cache.save_current(root=ROOT)
+                result = branch_cache.save_current(root=root())
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 400, result)
@@ -969,7 +1026,7 @@ class Handler(BaseHTTPRequestHandler):
             if prefer_cache is None:
                 prefer_cache = True
             try:
-                result = branch_cache.after_switch(root=ROOT, prefer_cache=bool(prefer_cache))
+                result = branch_cache.after_switch(root=root(), prefer_cache=bool(prefer_cache))
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 400, result)
@@ -990,7 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
                         transcripts_dir=payload.get("transcriptsDir") or payload.get("transcripts_dir"),
                         limit=limit,
                         path=path_key,
-                        root=ROOT,
+                        root=root(),
                     )
                 elif source == "langsmith":
                     ls = backends_config.load_backends().get("langsmith") or {}
@@ -1001,7 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
                         project=project if isinstance(project, str) else None,
                         limit=limit,
                         path=path_key,
-                        root=ROOT,
+                        root=root(),
                     )
                 else:
                     return json_response(self, 400, {"error": "source must be cursor or langsmith"})
@@ -1026,11 +1083,11 @@ class Handler(BaseHTTPRequestHandler):
             name = str(payload.get("name") or "").strip() or "Snapshot"
             crg_st = None
             try:
-                crg_st = crg_bridge.status(ROOT)
+                crg_st = crg_bridge.status(root())
             except Exception:  # noqa: BLE001
                 crg_st = None
             try:
-                result = snapshots_store.create_snapshot(name, root=ROOT, crg_status=crg_st)
+                result = snapshots_store.create_snapshot(name, root=root(), crg_status=crg_st)
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 400, result)
@@ -1048,12 +1105,12 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return json_response(self, 400, {"error": "id must be an integer"})
             try:
-                rev = notes_store.get_revision(rev_id, db_path=NOTES_DB_PATH)
+                rev = notes_store.get_revision(rev_id, db_path=notes_db_path())
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             if not rev:
                 return json_response(self, 404, {"error": "revision not found"})
-            notes = notes_store.load_notes_file(NOTES_PATH)
+            notes = notes_store.load_notes_file(notes_path())
             key = rev["key"]
             note = rev.get("note") if isinstance(rev.get("note"), dict) else {}
             # Delete revisions store the pre-delete payload — restore that content.
@@ -1072,7 +1129,7 @@ class Handler(BaseHTTPRequestHandler):
             notes[key] = restored
             try:
                 revisions = notes_store.save_notes_with_history(
-                    NOTES_PATH, notes, db_path=NOTES_DB_PATH
+                    notes_path(), notes, db_path=notes_db_path()
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
@@ -1089,7 +1146,7 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return json_response(self, 400, {"error": "id must be an integer"})
             try:
-                deleted = notes_store.delete_revision(rev_id, db_path=NOTES_DB_PATH)
+                deleted = notes_store.delete_revision(rev_id, db_path=notes_db_path())
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             if not deleted:
@@ -1103,21 +1160,21 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return json_response(self, 400, {"error": "id must be an integer"})
             try:
-                rev = notes_store.get_chat_revision(rev_id, db_path=NOTES_DB_PATH)
+                rev = notes_store.get_chat_revision(rev_id, db_path=notes_db_path())
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             if not rev:
                 return json_response(self, 404, {"error": "revision not found"})
-            chats = notes_store.ensure_chats_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+            chats = notes_store.ensure_chats_db(chats_path(), db_path=notes_db_path())
             chats = notes_store.restore_chat_revision_into(chats, rev)
             try:
                 revisions = notes_store.save_chats_with_history(
-                    CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace"
+                    chats_path(), chats, db_path=notes_db_path(), mode="replace"
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
             chats = notes_store.load_chats_from_db(
-                db_path=NOTES_DB_PATH,
+                db_path=notes_db_path(),
                 cursor_limit=notes_store.CURSOR_HOT_LIMIT,
                 cursor_project=cursor_project_slug(),
             )
@@ -1144,7 +1201,7 @@ class Handler(BaseHTTPRequestHandler):
             notes = stamp_notes_document(notes)
             try:
                 revisions = notes_store.save_notes_with_history(
-                    NOTES_PATH, notes, db_path=NOTES_DB_PATH
+                    notes_path(), notes, db_path=notes_db_path()
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
@@ -1168,10 +1225,10 @@ class Handler(BaseHTTPRequestHandler):
             mode = str(payload.get("mode") or "upsert-app").strip().lower()
             try:
                 revisions = notes_store.save_chats_with_history(
-                    CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode=mode
+                    chats_path(), chats, db_path=notes_db_path(), mode=mode
                 )
                 saved = notes_store.load_chats_from_db(
-                    db_path=NOTES_DB_PATH,
+                    db_path=notes_db_path(),
                     cursor_limit=notes_store.CURSOR_HOT_LIMIT,
                     cursor_project=cursor_project_slug(),
                 )
@@ -1301,7 +1358,6 @@ def _kill_pid(pid: int) -> None:
 
 
 def main() -> int:
-    global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--host", default="127.0.0.1")
@@ -1313,15 +1369,21 @@ def main() -> int:
         help="Kill any existing listener on --port before binding (default: on)",
     )
     args = parser.parse_args()
-    if args.root:
-        ROOT = args.root.resolve()
-    else:
-        ROOT = load_root()
-
     if args.replace:
         freed = _free_listen_port(args.port)
         if freed:
             print(f"Replaced {freed} existing listener(s) on port {args.port}")
+    legacy = workspace_mod.migrate_legacy()
+    if legacy.get("moved"):
+        print(f"Migrated tool-root store -> workspaces/{legacy.get('slug')}")
+    if legacy.get("errors"):
+        print(f"warning: migrate leftover: {legacy['errors']}", file=sys.stderr)
+    if args.root:
+        try:
+            workspace_mod.activate(args.root.resolve())
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
 
     class ExclusiveHTTPServer(ThreadingHTTPServer):
         # Windows SO_REUSEADDR otherwise lets multiple servers "listen" on the same port.
@@ -1337,18 +1399,19 @@ def main() -> int:
         )
         return 1
     print(f"Codebase Graph server on http://{args.host}:{args.port}")
-    print(f"Repo root: {ROOT}")
-    print(f"Notes: {NOTES_PATH}")
-    print(f"SQLite: {NOTES_DB_PATH} (notes + chats)")
+    print(f"Repo root: {root()}")
+    print(f"Workspace: {workspace_mod.get().dir}")
+    print(f"Notes: {notes_path()}")
+    print(f"SQLite: {notes_db_path()} (notes + chats)")
     try:
-        mig = notes_store.migrate_chats_json_to_db(CHATS_PATH, db_path=NOTES_DB_PATH)
+        mig = notes_store.migrate_chats_json_to_db(chats_path(), db_path=notes_db_path())
         print(
             f"Chats: sqlite ({mig.get('threadCount', 0)} threads"
             + (f", migrated {mig.get('migrated', 0)}" if mig.get("migrated") else "")
             + ")"
         )
     except OSError as exc:
-        print(f"Chats: migrate failed ({exc}) — {CHATS_PATH}")
+        print(f"Chats: migrate failed ({exc}) — {chats_path()}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

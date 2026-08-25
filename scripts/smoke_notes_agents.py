@@ -25,6 +25,7 @@ import document_notes
 import github_notes
 import notes_store
 import snapshots_store
+import workspace
 
 
 def banner(title: str) -> None:
@@ -33,9 +34,13 @@ def banner(title: str) -> None:
     print("=" * 60)
 
 
+def ws_paths():
+    return workspace.get()
+
+
 def phase1() -> None:
     banner("Phase 1 — Bulk LLM document notes")
-    all_files = document_notes.list_file_paths_from_data(limit=5000)
+    all_files = document_notes.list_file_paths_from_data()[:5000]
     components = [
         p
         for p in all_files
@@ -97,7 +102,8 @@ def phase1() -> None:
     print(f"Documenting (mocked LLM): {targets}")
 
     # Drop earlier smoke notes so we can re-document cleanly
-    notes_path = ROOT / "notes.json"
+    live = ws_paths()
+    notes_path = live.notes_path
     notes = notes_store.load_notes_file(notes_path)
     dirty = False
     if ".cargo/config.toml" in notes:
@@ -109,12 +115,13 @@ def phase1() -> None:
             del notes[t]
             dirty = True
     if dirty:
-        notes_store.save_notes_with_history(notes_path, notes, db_path=notes_store.NOTES_DB_PATH)
+        notes_store.save_notes_with_history(notes_path, notes, db_path=live.notes_db_path)
         print(f"Cleared prior notes for: {targets}")
 
-    repo = Path(json.loads((ROOT / "data.json").read_text(encoding="utf-8")).get("root_path") or ROOT)
+    repo = live.root
     if not repo.is_dir():
-        repo = ROOT
+        data = json.loads(live.data_path.read_text(encoding="utf-8")) if live.data_path.is_file() else {}
+        repo = Path(data.get("root_path") or ROOT)
 
     document_notes._set_job(
         running=True,
@@ -144,7 +151,7 @@ def phase1() -> None:
     if job.get("written") != len(targets):
         raise SystemExit(f"Expected written={len(targets)}, got {job.get('written')}")
     print(f"LLM calls: {calls}")
-    notes = notes_store.load_notes_file(ROOT / "notes.json")
+    notes = notes_store.load_notes_file(notes_path)
     for t in targets:
         n = notes.get(t) or {}
         meta = n.get("meta") or {}
@@ -189,9 +196,9 @@ def phase1() -> None:
 
     # Unlock one note, then update mode should revise it
     unlock = targets[0]
-    notes = notes_store.load_notes_file(ROOT / "notes.json")
+    notes = notes_store.load_notes_file(notes_path)
     notes[unlock]["meta"]["locked"] = False
-    notes_store.save_notes_with_history(notes_path, notes, db_path=notes_store.NOTES_DB_PATH)
+    notes_store.save_notes_with_history(notes_path, notes, db_path=ws_paths().notes_db_path)
     calls.clear()
     document_notes._set_job(
         running=True,
@@ -217,7 +224,7 @@ def phase1() -> None:
         llm_chat=fake_llm,
     )
     job3 = document_notes.job_snapshot()
-    notes = notes_store.load_notes_file(ROOT / "notes.json")
+    notes = notes_store.load_notes_file(notes_path)
     meta_u = (notes.get(unlock) or {}).get("meta") or {}
     print(
         f"Update after unlock: written={job3.get('written')} locked_again={meta_u.get('locked')} "
@@ -242,7 +249,7 @@ def phase2() -> None:
     if st.get("gh"):
         res = github_notes.sync(ROOT, types=["pr", "issue"], state="all", limit=3)
         print(f"sync ok={res.get('ok')} imported={res.get('imported')} errors={res.get('errors')}")
-        notes = notes_store.load_notes_file(ROOT / "notes.json")
+        notes = notes_store.load_notes_file(notes_path)
         gh_keys = sorted(k for k in notes if k.startswith("gh:"))[:5]
         print(f"GitHub note keys: {gh_keys}")
         if gh_keys:
@@ -379,7 +386,7 @@ def phase4() -> None:
 
 def phase3() -> None:
     banner("Phase 3 — FS + CRG snapshots (compare-only)")
-    if not (ROOT / "data.json").is_file():
+    if not ws_paths().data_path.is_file():
         print("SKIP: no data.json")
         return
     a = snapshots_store.create_snapshot("demo-before", root=ROOT, crg_status={"node_count": 10, "edge_count": 5, "built_at_commit": "aaa"})
@@ -389,7 +396,7 @@ def phase3() -> None:
     b = snapshots_store.create_snapshot("demo-after", root=ROOT, crg_status={"node_count": 12, "edge_count": 6, "built_at_commit": "bbb"})
     bid = b.get("snapshot", {}).get("id")
     if bid:
-        fs_path = snapshots_store.SNAPSHOTS_DIR / bid / "filesystem.json"
+        fs_path = ws_paths().snapshots_dir / bid / "filesystem.json"
         data = json.loads(fs_path.read_text(encoding="utf-8"))
         # ensure tree has a fake extra file entry for path-set walk
         tree = data.get("tree")
@@ -421,6 +428,11 @@ def main() -> None:
     phase2()
     phase4()
     phase3()
+    banner("Phase workspaces — two-repo isolation")
+    import subprocess
+
+    ws_script = ROOT / "scripts" / "smoke_workspaces.py"
+    subprocess.check_call([sys.executable, str(ws_script)], cwd=str(ROOT))
     banner("Done — how to try in the UI")
     print(
         """

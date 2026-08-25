@@ -11,10 +11,17 @@ from pathlib import Path
 from typing import Any
 
 import notes_store
+import workspace as workspace_mod
 
 TOOL_DIR = Path(__file__).resolve().parent
-NOTES_PATH = TOOL_DIR / "notes.json"
-NOTES_DB_PATH = notes_store.NOTES_DB_PATH
+
+
+def _notes_path() -> Path:
+    return workspace_mod.get().notes_path
+
+
+def _notes_db_path() -> Path:
+    return workspace_mod.get().notes_db_path
 
 
 def _utc_now() -> str:
@@ -185,7 +192,7 @@ def sync(
         return {"ok": False, "error": "gh CLI not available"}
     types = types or ["pr", "issue"]
     state = state if state in ("all", "open", "closed") else "all"
-    notes = notes_store.load_notes_file(NOTES_PATH)
+    notes = notes_store.load_notes_file(_notes_path())
     imported = 0
     errors: list[str] = []
 
@@ -275,7 +282,7 @@ def sync(
                 imported += 1
 
     if imported:
-        notes_store.save_notes_with_history(NOTES_PATH, notes, db_path=NOTES_DB_PATH)
+        notes_store.save_notes_with_history(_notes_path(), notes, db_path=_notes_db_path())
 
     return {
         "ok": len(errors) == 0,

@@ -5,7 +5,23 @@ export const DEFAULT_LLM_SETTINGS = {
   baseUrl: "https://api.openai.com/v1",
   apiKey: "",
   model: "gpt-4o-mini",
+  reasoningEffort: "off", // off | low | medium | high
 };
+
+export const REASONING_EFFORT_VALUES = ["off", "low", "medium", "high"];
+
+/** Qwen3 / Qwen3.8 (Dirk-Qwen3.8…), o-series, GPT-OSS, DeepSeek-R1, etc. */
+const REASONING_MODEL_RE =
+  /qwen3|qwen[-_.]?3|qwq|deepseek-?r1|\br1[-_.]|o1\b|o3\b|o4\b|gpt-5|gpt-oss|kimi|grok-3|reasoning|thinking/i;
+
+export function normalizeReasoningEffort(value) {
+  const v = String(value || "").trim().toLowerCase();
+  return REASONING_EFFORT_VALUES.includes(v) ? v : "off";
+}
+
+export function modelSupportsReasoningEffort(model) {
+  return Boolean(model && REASONING_MODEL_RE.test(String(model)));
+}
 
 /**
  * Model presets per provider.
@@ -78,7 +94,9 @@ export function loadLlmSettings() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_LLM_SETTINGS };
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_LLM_SETTINGS, ...parsed };
+    const next = { ...DEFAULT_LLM_SETTINGS, ...parsed };
+    next.reasoningEffort = normalizeReasoningEffort(next.reasoningEffort);
+    return next;
   } catch {
     return { ...DEFAULT_LLM_SETTINGS };
   }
@@ -86,6 +104,7 @@ export function loadLlmSettings() {
 
 export function saveLlmSettings(settings) {
   const next = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  next.reasoningEffort = normalizeReasoningEffort(next.reasoningEffort);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   return next;
 }

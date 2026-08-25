@@ -14,6 +14,7 @@ export default defineConfig({
       // SQLite DBs under snapshots/notes can be locked; watching them crashes Vite (EBUSY).
       ignored: [
         "**/snapshots/**",
+        "**/workspaces/**",
         "**/.code-review-graph/**",
         "**/*.db",
         "**/*.db-*",

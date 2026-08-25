@@ -9,9 +9,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import workspace as workspace_mod
+
 TOOL_DIR = Path(__file__).resolve().parent
-DATA_PATH = TOOL_DIR / "data.json"
-SNAPSHOTS_DIR = TOOL_DIR / "snapshots"
+
+
+def _data_path() -> Path:
+    return workspace_mod.get().data_path
+
+
+def _snapshots_dir() -> Path:
+    return workspace_mod.get().snapshots_dir
 
 
 def _utc_now() -> str:
@@ -23,8 +31,9 @@ def _new_id() -> str:
 
 
 def _ensure_dir() -> Path:
-    SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-    return SNAPSHOTS_DIR
+    dest = _snapshots_dir()
+    dest.mkdir(parents=True, exist_ok=True)
+    return dest
 
 
 def _crg_dir_for_root(root: Path) -> Path:
@@ -49,13 +58,14 @@ def list_snapshots() -> dict[str, Any]:
 
 
 def create_snapshot(name: str, *, root: Path, crg_status: dict[str, Any] | None = None) -> dict[str, Any]:
-    if not DATA_PATH.is_file():
+    data_path = _data_path()
+    if not data_path.is_file():
         return {"ok": False, "error": "data.json missing — generate the graph first"}
     sid = _new_id()
     dest = _ensure_dir() / sid
     dest.mkdir(parents=True, exist_ok=False)
     fs_dest = dest / "filesystem.json"
-    shutil.copy2(DATA_PATH, fs_dest)
+    shutil.copy2(data_path, fs_dest)
 
     crg_src = _crg_dir_for_root(root)
     crg_copied = False
@@ -100,7 +110,7 @@ def create_snapshot(name: str, *, root: Path, crg_status: dict[str, Any] | None 
 
 
 def _load_fs(sid: str) -> dict[str, Any] | None:
-    path = SNAPSHOTS_DIR / sid / "filesystem.json"
+    path = _snapshots_dir() / sid / "filesystem.json"
     if not path.is_file():
         return None
     try:
@@ -167,8 +177,8 @@ def compare(a: str, b: str) -> dict[str, Any]:
     added = sorted(sb - sa)
     removed = sorted(sa - sb)
     changed = sorted(p for p in (sa & sb) if pa.get(p) != pb.get(p))
-    man_a = SNAPSHOTS_DIR / a / "manifest.json"
-    man_b = SNAPSHOTS_DIR / b / "manifest.json"
+    man_a = _snapshots_dir() / a / "manifest.json"
+    man_b = _snapshots_dir() / b / "manifest.json"
     ma = json.loads(man_a.read_text(encoding="utf-8")) if man_a.is_file() else {}
     mb = json.loads(man_b.read_text(encoding="utf-8")) if man_b.is_file() else {}
     return {
@@ -191,7 +201,7 @@ def compare(a: str, b: str) -> dict[str, Any]:
 
 
 def delete_snapshot(sid: str) -> dict[str, Any]:
-    dest = SNAPSHOTS_DIR / sid
+    dest = _snapshots_dir() / sid
     if not dest.is_dir():
         return {"ok": False, "error": "not found"}
     shutil.rmtree(dest, ignore_errors=True)

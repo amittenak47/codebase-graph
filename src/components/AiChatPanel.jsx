@@ -27,9 +27,10 @@ import {
   visibleThreads,
 } from "../chats";
 import { formatGitBadge, matchesCurrentGit } from "../gitFormat";
-import { loadLlmSettings, providerNeedsApiKey } from "../llmSettings";
+import { loadLlmSettings, providerNeedsApiKey, normalizeReasoningEffort, modelSupportsReasoningEffort, saveLlmSettings } from "../llmSettings";
 import { loadUiSettings } from "../uiSettings";
 import ChatMessageList from "./ChatMessageList";
+import ReasoningEffortSelect from "./ReasoningEffortSelect";
 
 function TraceBlock({ trace, hideTools = false }) {
   const [open, setOpen] = useState(false);
@@ -128,6 +129,20 @@ export default function AiChatPanel({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const pinHandled = useRef(null);
+  const [reasoningEffort, setReasoningEffort] = useState(
+    () => normalizeReasoningEffort(loadLlmSettings().reasoningEffort)
+  );
+  const [chatModel, setChatModel] = useState(() => loadLlmSettings().model || "");
+
+  useEffect(() => {
+    function syncLlm() {
+      const cfg = loadLlmSettings();
+      setReasoningEffort(normalizeReasoningEffort(cfg.reasoningEffort));
+      setChatModel(cfg.model || "");
+    }
+    window.addEventListener("codebase-graph-llm-changed", syncLlm);
+    return () => window.removeEventListener("codebase-graph-llm-changed", syncLlm);
+  }, []);
 
   useEffect(() => {
     if (sourceFilter === "cursor" && (filterCounts.cursor > 0 || cursorTotal > 0)) return;
@@ -433,12 +448,17 @@ export default function AiChatPanel({
         baseUrl: cfg.baseUrl,
         apiKey: cfg.apiKey,
         model: cfg.model,
+        reasoningEffort: normalizeReasoningEffort(cfg.reasoningEffort),
         messages: [system, ...withUser.messages.map(({ role, content }) => ({ role, content }))],
       });
+      const thinking = Array.isArray(result.reasoning)
+        ? result.reasoning.map(String).filter(Boolean)
+        : [];
       const assistantMsg = {
         role: "assistant",
         content: result.content || "(empty response)",
         at: new Date().toISOString(),
+        ...(thinking.length ? { meta: { thinking } } : {}),
       };
       const withAssistant = {
         ...withUser,
@@ -964,6 +984,22 @@ export default function AiChatPanel({
                 }}
               />
               <div className="btn-row">
+                <ReasoningEffortSelect
+                  compact
+                  label="Reasoning"
+                  value={reasoningEffort}
+                  title={
+                    modelSupportsReasoningEffort(chatModel)
+                      ? "Thinking budget for this chat (same store as Settings → AI). Document files has its own row."
+                      : "Off omits the field. This model id is not on the known reasoning list — llama.cpp usually ignores unknown fields."
+                  }
+                  onChange={(next) => {
+                    const effort = normalizeReasoningEffort(next);
+                    setReasoningEffort(effort);
+                    saveLlmSettings({ ...loadLlmSettings(), reasoningEffort: effort });
+                    window.dispatchEvent(new Event("codebase-graph-llm-changed"));
+                  }}
+                />
                 {active && (
                   <button type="button" className="btn btn-ghost btn-sm" onClick={handleDelete} disabled={busy}>
                     Delete thread

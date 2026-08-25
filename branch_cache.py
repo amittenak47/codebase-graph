@@ -12,10 +12,21 @@ from pathlib import Path
 from typing import Any
 
 import git_ops
+import workspace as workspace_mod
 
 TOOL_DIR = Path(__file__).resolve().parent
-DATA_PATH = TOOL_DIR / "data.json"
-GRAPHS_DIR = TOOL_DIR / "graphs"
+
+
+def _data_path() -> Path:
+    return workspace_mod.get().data_path
+
+
+def _graphs_dir() -> Path:
+    return workspace_mod.get().graphs_dir
+
+
+def _home() -> Path:
+    return workspace_mod.home_dir()
 
 
 def _utc_now() -> str:
@@ -35,14 +46,15 @@ def cache_key(branch: str, commit: str) -> tuple[str, str]:
 
 def cache_dir(branch: str, commit: str) -> Path:
     br, short = cache_key(branch, commit)
-    return GRAPHS_DIR / br / short
+    return _graphs_dir() / br / short
 
 
 def list_caches() -> dict[str, Any]:
     items = []
-    if not GRAPHS_DIR.is_dir():
+    graphs = _graphs_dir()
+    if not graphs.is_dir():
         return {"ok": True, "caches": items}
-    for man in sorted(GRAPHS_DIR.rglob("manifest.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    for man in sorted(graphs.rglob("manifest.json"), key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             meta = json.loads(man.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -53,7 +65,8 @@ def list_caches() -> dict[str, Any]:
 
 def save_current(*, root: Path, crg_status: dict[str, Any] | None = None) -> dict[str, Any]:
     """Snapshot live data.json (+ CRG if present) under graphs/<branch>/<sha>/."""
-    if not DATA_PATH.is_file():
+    data_path = _data_path()
+    if not data_path.is_file():
         return {"ok": False, "error": "data.json missing — generate the graph first"}
     ref = git_ops.git_ref(root)
     branch = ref.get("branch") or "detached"
@@ -62,7 +75,7 @@ def save_current(*, root: Path, crg_status: dict[str, Any] | None = None) -> dic
         return {"ok": False, "error": "not a git repo / no HEAD"}
     dest = cache_dir(branch, commit)
     dest.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(DATA_PATH, dest / "data.json")
+    shutil.copy2(data_path, dest / "data.json")
 
     crg_src = root / ".code-review-graph"
     crg_copied = False
@@ -98,7 +111,7 @@ def save_current(*, root: Path, crg_status: dict[str, Any] | None = None) -> dic
             "built_at_commit": st.get("built_at_commit") or st.get("commit"),
             "error": crg_error,
         },
-        "path": str(dest.relative_to(TOOL_DIR)).replace("\\", "/"),
+        "path": str(dest.relative_to(_home())).replace("\\", "/"),
     }
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return {"ok": True, "cache": manifest}
@@ -116,7 +129,7 @@ def load_into_live(*, root: Path, branch: str | None = None, commit: str | None 
     if not data_file.is_file():
         return {"ok": False, "error": "cache miss", "hit": False, "branch": br, "commit": sha}
     try:
-        shutil.copy2(data_file, DATA_PATH)
+        shutil.copy2(data_file, _data_path())
     except OSError as exc:
         return {"ok": False, "error": str(exc), "hit": False}
 

@@ -52,23 +52,32 @@ def _venv_bin() -> Path:
     return TOOL_DIR / ".venv" / "bin"
 
 
+def _venv_python() -> Path | None:
+    name = "python.exe" if os.name == "nt" else "python"
+    cand = _venv_bin() / name
+    return cand if cand.is_file() else None
+
+
 def resolve_crg_cmd() -> list[str] | None:
-    """Return argv prefix to invoke code-review-graph, or None if missing."""
-    vbin = _venv_bin()
-    for name in ("code-review-graph.exe", "code-review-graph"):
-        cand = vbin / name
-        if cand.is_file():
-            return [str(cand)]
-    which = shutil.which("code-review-graph")
-    if which:
-        return [which]
-    # Last resort: same interpreter (may fail tree-sitter probes on Windows user-site)
+    """Return argv prefix to invoke code-review-graph, or None if missing.
+
+    Prefer ``<venv>/python -m code_review_graph``. On Windows the venv
+    ``code-review-graph.exe`` trampoline often exits 1 with empty
+    stdout/stderr (Settings: ``INDEX Not ready — failed to parse status``).
+    """
+    vpy = _venv_python()
+    if vpy is not None:
+        return [str(vpy), "-m", "code_review_graph"]
     try:
         import code_review_graph  # noqa: F401
 
         return [sys.executable, "-m", "code_review_graph"]
     except ImportError:
-        return None
+        pass
+    which = shutil.which("code-review-graph")
+    if which:
+        return [which]
+    return None
 
 
 def crg_available() -> bool:

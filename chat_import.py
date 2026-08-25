@@ -7,7 +7,7 @@ same store as cursor-history. Fallback / supplement: agent-transcripts JSONL.
 Cursor JSONL shape (agent transcripts):
   {"role":"user"|"assistant","message":{"content":[{"type":"text","text":"..."},{"type":"tool_use",...}]}}
 
-Storage is path-keyed under chats.json in this tool directory — not tied to the
+Storage is path-keyed under chats.json in the active workspace folder — not tied to the
 scanned repo's git branch.
 """
 
@@ -23,10 +23,17 @@ from typing import Any
 
 import cursor_bubbles
 import notes_store
+import workspace as workspace_mod
 
 TOOL_DIR = Path(__file__).resolve().parent
-CHATS_PATH = TOOL_DIR / "chats.json"
-NOTES_DB_PATH = notes_store.NOTES_DB_PATH
+
+
+def _chats_path() -> Path:
+    return workspace_mod.get().chats_path
+
+
+def _notes_db_path() -> Path:
+    return workspace_mod.get().notes_db_path
 
 
 def _attach_git(thread: dict[str, Any], root: str | Path | None) -> dict[str, Any]:
@@ -49,7 +56,7 @@ def _attach_git(thread: dict[str, Any], root: str | Path | None) -> dict[str, An
 def _load_chats_doc() -> dict:
     """Full HEAD document for import mutate/replace (not the UI hot set)."""
     return notes_store.ensure_chats_db(
-        CHATS_PATH, db_path=NOTES_DB_PATH, cursor_limit=None
+        _chats_path(), db_path=_notes_db_path(), cursor_limit=None
     )
 
 _TS_RE = re.compile(r"<timestamp>\s*(.*?)\s*</timestamp>", re.I | re.S)
@@ -611,10 +618,10 @@ def import_cursor(
 
     threads = _ensure_path_threads(chats, path_key)
     chats["byPath"][path_key] = threads[:200]
-    notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
+    notes_store.save_chats_with_history(_chats_path(), chats, db_path=_notes_db_path(), mode="replace")
     # Return the UI hot set so the client does not need a second PUT.
     chats = notes_store.load_chats_from_db(
-        db_path=NOTES_DB_PATH,
+        db_path=_notes_db_path(),
         cursor_limit=notes_store.CURSOR_HOT_LIMIT,
         cursor_project=cursor_project,
     )
@@ -726,9 +733,9 @@ def import_langsmith(
         imported += 1
 
     chats["byPath"][path_key] = threads[:200]
-    notes_store.save_chats_with_history(CHATS_PATH, chats, db_path=NOTES_DB_PATH, mode="replace")
+    notes_store.save_chats_with_history(_chats_path(), chats, db_path=_notes_db_path(), mode="replace")
     chats = notes_store.load_chats_from_db(
-        db_path=NOTES_DB_PATH,
+        db_path=_notes_db_path(),
         cursor_limit=notes_store.CURSOR_HOT_LIMIT,
         cursor_project=None,
     )

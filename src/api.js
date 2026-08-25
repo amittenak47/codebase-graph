@@ -193,13 +193,20 @@ export async function restoreChatRevision(id) {
 }
 
 /** Proxy chat completion through the local server (avoids browser CORS). */
-export async function chatCompletion({ provider, baseUrl, apiKey, model, messages }) {
+export async function chatCompletion({
+  provider,
+  baseUrl,
+  apiKey,
+  model,
+  messages,
+  reasoningEffort,
+} = {}) {
   let r;
   try {
     r = await fetch("/api/llm/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider, baseUrl, apiKey, model, messages }),
+      body: JSON.stringify({ provider, baseUrl, apiKey, model, messages, reasoningEffort }),
     });
   } catch (err) {
     throw new Error(formatApiFetchError(err, "LLM chat"));
@@ -216,6 +223,7 @@ export async function testLlmConnection({ provider, baseUrl, apiKey, model }) {
     baseUrl,
     apiKey,
     model,
+    reasoningEffort: "off",
     messages: [{ role: "user", content: "test" }],
   });
 }
@@ -617,5 +625,23 @@ export async function deleteSnapshot(id) {
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Delete snapshot failed (${r.status})`);
+  return payload;
+}
+
+export async function fetchWorkspaces() {
+  const r = await fetch("/api/workspaces");
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Workspaces failed (${r.status})`);
+  return payload;
+}
+
+export async function openWorkspace(root, { regenerate = false } = {}) {
+  const r = await fetch("/api/workspaces/open", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ root, regenerate }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Open repo failed (${r.status})`);
   return payload;
 }

@@ -17,6 +17,8 @@ import {
   gitStash,
   importChats,
   indexClaudeContext,
+  openWorkspace,
+  fetchWorkspaces,
   saveBackends,
   saveGraphCache,
   switchGitBranch,
@@ -24,9 +26,10 @@ import {
   testLlmConnection,
   validateLangsmith,
 } from "../api";
-import { loadLlmSettings, providerPresets, saveLlmSettings } from "../llmSettings";
+import { loadLlmSettings, modelSupportsReasoningEffort, normalizeReasoningEffort, providerPresets, saveLlmSettings } from "../llmSettings";
 import { loadUiSettings, saveUiSettings } from "../uiSettings";
 import ModelPicker from "./ModelPicker";
+import ReasoningEffortSelect from "./ReasoningEffortSelect";
 import SettingsTip from "./SettingsTip";
 
 const Tip = SettingsTip;
@@ -97,6 +100,7 @@ export default function SettingsModal({
   onRefreshChats,
   onApplyServerChats,
   onGraphReload,
+  onWorkspaceReload,
   focusPath = "",
 }) {
   const [form, setForm] = useState(() => loadLlmSettings());
@@ -123,6 +127,11 @@ export default function SettingsModal({
   const [ghBranches, setGhBranches] = useState([]);
   const [ghBranchRef, setGhBranchRef] = useState("");
   const [ghBusy, setGhBusy] = useState(false);
+  const [workspaces, setWorkspaces] = useState({ current: null, workspaces: [] });
+  const [repoPath, setRepoPath] = useState("");
+  const [repoKnown, setRepoKnown] = useState("");
+  const [repoReindex, setRepoReindex] = useState(false);
+  const [repoBusy, setRepoBusy] = useState(false);
 
   const crg = crgJob?.crg ?? null;
   const crgBusy = crgJob?.busy ?? false;
@@ -138,6 +147,9 @@ export default function SettingsModal({
   const chatModel = (form.model || "").trim();
   const docGenOverride = (backends?.document?.generator_model || "").trim();
   const docUsesChatModel = !docGenOverride || docGenOverride === chatModel;
+  const docModel = docUsesChatModel ? chatModel : docGenOverride;
+  const docReasoningSupported = modelSupportsReasoningEffort(docModel);
+  const docReasoningEffort = normalizeReasoningEffort(backends?.document?.reasoning_effort);
 
   const docScopeLabel =
     docTarget === "directory"
@@ -231,6 +243,14 @@ export default function SettingsModal({
     fetchGithubBranches()
       .then((r) => setGhBranches(r.branches || []))
       .catch(() => setGhBranches([]));
+    fetchWorkspaces()
+      .then((w) => {
+        setWorkspaces(w);
+        const currentRoot = w.current?.root_path || "";
+        setRepoPath(currentRoot);
+        setRepoKnown(currentRoot);
+      })
+      .catch(() => setWorkspaces({ current: null, workspaces: [] }));
   }, [open, refreshCrg]);
 
   if (!open) return null;
@@ -250,6 +270,9 @@ export default function SettingsModal({
       fileOutlineAvailable: false,
     });
     window.dispatchEvent(new Event("codebase-graph-llm-changed"));
+    if (backends) {
+      saveBackends(backends).then(setBackends).catch(() => {});
+    }
     onSaved?.({ llm: savedLlm, ui: savedUi });
     onClose();
   }
@@ -298,6 +321,44 @@ export default function SettingsModal({
     setGhBranches(br.branches || []);
     if (git?.branch) setGhBranchRef(git.branch);
     return { gh, git };
+  }
+
+  async function handleOpenRepo() {
+    const fromList = repoKnown && workspaces.workspaces?.some((w) => w.root_path === repoKnown);
+    const path = (fromList ? repoKnown : repoPath).trim();
+    if (!path) return;
+    const current = workspaces.current?.root_path || "";
+    if (!repoReindex && current && path.replace(/\\/g, "/").toLowerCase() === current.replace(/\\/g, "/").toLowerCase()) {
+      setSideActionMsg("Already on this repo");
+      return;
+    }
+    setRepoBusy(true);
+    setSideActionMsg(repoReindex ? `Indexing ${path}…` : `Opening ${path}…`);
+    try {
+      const res = await openWorkspace(path, { regenerate: repoReindex });
+      if (onWorkspaceReload) {
+        await onWorkspaceReload();
+      } else if (onGraphReload) {
+        await onGraphReload();
+      }
+      const next = await fetchWorkspaces().catch(() => null);
+      if (next) {
+        setWorkspaces(next);
+        const currentRoot = next.current?.root_path || path;
+        setRepoPath(currentRoot);
+        setRepoKnown(currentRoot);
+      }
+      await refreshGitHubPanel().catch(() => {});
+      setSideActionMsg(
+        res.generated
+          ? `Indexed ${res.root_name || path}`
+          : `Opened ${res.root_name || path}`
+      );
+    } catch (err) {
+      setSideActionMsg(err.message || String(err));
+    } finally {
+      setRepoBusy(false);
+    }
   }
 
   async function handleGhSwitchBranch() {
@@ -516,6 +577,93 @@ export default function SettingsModal({
               aria-labelledby="settings-tab-workspace"
               className="settings-tab-panel is-split"
             >
+            <fieldset className="field-group settings-split-card is-span-2">
+              <legend>
+                <Tip
+                  text={
+                    "Each scanned repo keeps its own graph, notes, chats, and branch caches under workspaces/<slug>/ in this tool folder.\nOpen a known repo to switch without reindexing. Reindex rebuilds data.json for that root. CRG indexes stay inside each repo (.code-review-graph)."
+                  }
+                >
+                  Scanned repo
+                </Tip>
+              </legend>
+              <div className="settings-split-body">
+                {workspaces.current?.root_path ? (
+                  <StatusLine label="Current" value={workspaces.current.root_path} />
+                ) : (
+                  <p className="settings-option-hint">No repo open — paste a path and Open.</p>
+                )}
+                <label className="field settings-github-branch">
+                  <span>
+                    <Tip text="Repos this tool has already indexed. Switching loads that workspace's data.json and notes.db. Does not check out git branches.">
+                      Known
+                    </Tip>
+                  </span>
+                  <select
+                    className="cg-select"
+                    value={repoKnown}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setRepoKnown(value);
+                      if (value) setRepoPath(value);
+                    }}
+                    aria-label="Known scanned repos"
+                    disabled={repoBusy}
+                  >
+                    <option value="">Select a known repo…</option>
+                    {(workspaces.workspaces || [])
+                      .filter((w) => w.root_path)
+                      .map((w) => (
+                        <option key={w.slug} value={w.root_path}>
+                          {w.root_name || w.slug}
+                          {w.current ? " (current)" : ""}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>
+                    <Tip text="Absolute path to the repository to scan. Same as python generate.py --root. First open indexes the tree; later opens reuse the saved graph unless Reindex is checked.">
+                      Path
+                    </Tip>
+                  </span>
+                  <input
+                    value={repoPath}
+                    onChange={(e) => {
+                      setRepoPath(e.target.value);
+                      setRepoKnown(e.target.value);
+                    }}
+                    placeholder="C:\\Users\\…\\my-repo"
+                    disabled={repoBusy}
+                    spellCheck={false}
+                  />
+                </label>
+                <label className="toggle-field">
+                  <input
+                    type="checkbox"
+                    checked={repoReindex}
+                    onChange={(e) => setRepoReindex(e.target.checked)}
+                    disabled={repoBusy}
+                  />
+                  <span>
+                    <Tip text="Rebuild data.json for this path (same as generate.py --root). Leave off to switch using the saved graph.">
+                      Reindex
+                    </Tip>
+                    <span className="settings-option-hint">Rebuild the filesystem graph</span>
+                  </span>
+                </label>
+                <div className="btn-row settings-github-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleOpenRepo}
+                    disabled={!repoPath.trim() || repoBusy || crgBusy}
+                  >
+                    {repoBusy ? "Opening…" : "Open"}
+                  </button>
+                </div>
+              </div>
+            </fieldset>
             <fieldset className="field-group settings-split-card">
               <legend>
                 <Tip
@@ -1007,6 +1155,38 @@ export default function SettingsModal({
                 onChange={(model) => setForm({ ...form, model })}
               />
 
+              <ReasoningEffortSelect
+                id="chat-reasoning-effort"
+                value={normalizeReasoningEffort(form.reasoningEffort)}
+                labelNode={
+                  <span>
+                    <Tip
+                        text={
+                        "Thinking budget for Inspector / Assistant chat only.\n" +
+                        "Document files has its own Reasoning row under Run job.\n" +
+                        "Local llama.cpp / Qwen3.8: reasoning_effort + chat_template_kwargs.enable_thinking.\n" +
+                        "OpenAI o-series / GPT-5: reasoning_effort.\n" +
+                        "Ollama: think.\n" +
+                        "Off omits the field (server default). Test LLM always sends Off."
+                      }
+                    >
+                      Reasoning effort
+                    </Tip>
+                  </span>
+                }
+                title={
+                  modelSupportsReasoningEffort(form.model)
+                    ? "Dirk-Qwen3.8 and other Qwen3 / o-series models use this."
+                    : "This model id is not on the known reasoning list. Off is safest for gpt-4o-mini-style instruct models."
+                }
+                onChange={(reasoningEffort) => {
+                  const next = { ...form, reasoningEffort: normalizeReasoningEffort(reasoningEffort) };
+                  setForm(next);
+                  saveLlmSettings(next);
+                  window.dispatchEvent(new Event("codebase-graph-llm-changed"));
+                }}
+              />
+
               <div className="settings-llm-test">
                 <div className="btn-row settings-llm-test-row">
                   <button
@@ -1204,6 +1384,36 @@ export default function SettingsModal({
                       <option value="update">Update · existing notes</option>
                     </select>
                   </div>
+                  {docReasoningSupported ? (
+                    <div className="settings-doc-plan-row">
+                      <span className="settings-doc-plan-label">
+                        <Tip text="Thinking budget for this document job only — not the Inspector / Assistant chat setting. Off omits the field. Quality gate never gets it.">
+                          Reasoning
+                        </Tip>
+                      </span>
+                      <select
+                        id="doc-reasoning-effort"
+                        className="cg-select"
+                        value={docReasoningEffort}
+                        aria-label="Document reasoning effort"
+                        onChange={(e) =>
+                          patchBackend("document", {
+                            reasoning_effort: normalizeReasoningEffort(e.target.value),
+                          })
+                        }
+                      >
+                        <option value="off">Off</option>
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                      </select>
+                    </div>
+                  ) : (
+                    <p className="muted settings-doc-footnote">
+                      Document job omits reasoning effort — generator is not a known thinking model
+                      (Qwen3 / o-series / GPT-OSS).
+                    </p>
+                  )}
                   <div className="settings-doc-plan-summary">
                     <p className="settings-doc-plan-title">{docActionMeta.title}</p>
                     <p>{docActionMeta.summary}</p>
@@ -1213,6 +1423,9 @@ export default function SettingsModal({
                       {" · "}
                       Model:{" "}
                       <strong>{docUsesChatModel ? chatModel || "set Model above" : docGenOverride}</strong>
+                      {" · "}
+                      Reasoning:{" "}
+                      <strong>{docReasoningSupported ? docReasoningEffort : "omitted"}</strong>
                       {" · "}
                       Notes saved <strong>locked</strong> (read-only until Unlock in Notes)
                     </p>
@@ -1227,6 +1440,8 @@ export default function SettingsModal({
                     }
                     onClick={async () => {
                       setDocLocalMsg("");
+                      saveLlmSettings(form);
+                      window.dispatchEvent(new Event("codebase-graph-llm-changed"));
                       await persistBackends();
                       const directory =
                         docTarget === "directory" ? docDirectory.trim().replace(/\\/g, "/") : null;
@@ -1274,7 +1489,7 @@ export default function SettingsModal({
             >
             <fieldset className="field-group">
               <legend>
-                <Tip text="Import external conversations into AI threads and capture FS+CRG snapshots for compare-only diffs. Independent of the scanned repo's git branch — chats live in this tool's chats.json.">
+                <Tip text="Import external conversations into AI threads and capture FS+CRG snapshots for compare-only diffs. Independent of the scanned repo's git branch — chats live in that repo's workspaces/<slug>/notes.db.">
                   Knowledge
                 </Tip>
               </legend>

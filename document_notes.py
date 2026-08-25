@@ -15,12 +15,23 @@ from pathlib import Path
 from typing import Any, Callable
 
 import backends_config
+import llm_chat as llm_chat_util
 import notes_store
+import workspace as workspace_mod
 
 TOOL_DIR = Path(__file__).resolve().parent
-DATA_PATH = TOOL_DIR / "data.json"
-NOTES_PATH = TOOL_DIR / "notes.json"
-NOTES_DB_PATH = notes_store.NOTES_DB_PATH
+
+
+def _data_path() -> Path:
+    return workspace_mod.get().data_path
+
+
+def _notes_path() -> Path:
+    return workspace_mod.get().notes_path
+
+
+def _notes_db_path() -> Path:
+    return workspace_mod.get().notes_db_path
 
 MAX_FILE_CHARS = 100_000
 # Hard ceiling for reading from disk (source files; fixtures are filtered out earlier).
@@ -192,10 +203,10 @@ def should_document_path(rel: str) -> bool:
 
 def list_file_paths_from_data(directory: str | None = None) -> list[str]:
     """List text file paths from data.json (full tree; optional directory prefix)."""
-    if not DATA_PATH.is_file():
+    if not _data_path().is_file():
         return []
     try:
-        data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+        data = json.loads(_data_path().read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
     tree = data.get("tree")
@@ -296,8 +307,25 @@ def _read_file(repo: Path, rel: str) -> str | None:
     return text
 
 
+def _effective_doc_reasoning_effort(cfg: dict[str, Any], model: str) -> str:
+    """Document job effort only — never chat Settings. Skip if generator is not a reasoning model."""
+    if not llm_chat_util.model_supports_reasoning_effort(model):
+        return ""
+    raw = str(cfg.get("reasoning_effort") or "").strip().lower()
+    if raw in ("inherit", "same"):
+        return ""
+    return llm_chat_util.normalize_reasoning_effort(raw)
+
+
+def _without_reasoning(settings: dict[str, Any]) -> dict[str, Any]:
+    out = dict(settings)
+    out.pop("reasoningEffort", None)
+    out.pop("reasoning_effort", None)
+    return out
+
+
 def _parse_note_response(content: str, path: str) -> tuple[str, str]:
-    content = (content or "").strip()
+    content = llm_chat_util.strip_reasoning_markup(content)
     title = Path(path).name
     body = content
     if content.startswith("#"):
@@ -352,7 +380,7 @@ def _run_document_job(
     llm_chat: Callable[[dict], dict],
 ) -> None:
     try:
-        existing = notes_store.load_notes_file(NOTES_PATH)
+        existing = notes_store.load_notes_file(_notes_path())
         is_update = mode == "update"
         if mode == "selected" and paths:
             targets = [p.replace("\\", "/").lstrip("/") for p in paths if p]
@@ -422,6 +450,7 @@ def _run_document_job(
         )
         cfg = backends_config.load_backends().get("document") or {}
         gen_model = (cfg.get("generator_model") or llm_settings.get("model") or "").strip()
+        gen_effort = _effective_doc_reasoning_effort(cfg, gen_model)
         notes = dict(existing)
         system = _doc_system_prompt(update=is_update)
 
@@ -449,19 +478,21 @@ def _run_document_job(
             else:
                 user = f"File path: {rel}\n\n```\n{text}\n```"
             try:
-                payload = {
-                    **llm_settings,
-                    "model": gen_model or llm_settings.get("model"),
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                }
+                payload = _without_reasoning(llm_settings)
+                payload["model"] = gen_model or llm_settings.get("model")
+                payload["messages"] = [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ]
+                if gen_effort:
+                    payload["reasoningEffort"] = gen_effort
                 res = llm_chat(payload)
                 title, body = _parse_note_response(res.get("content") or "", rel)
 
                 def guardian_chat(extra: dict) -> dict:
-                    merged = {**llm_settings, **extra}
+                    merged = {**_without_reasoning(llm_settings), **extra}
+                    merged.pop("reasoningEffort", None)
+                    merged.pop("reasoning_effort", None)
                     if cfg.get("guardian_model"):
                         merged["model"] = cfg["guardian_model"]
                     if cfg.get("guardian_url"):
@@ -495,7 +526,7 @@ def _run_document_job(
                         "updated": bool(is_update),
                     },
                 }
-                notes_store.save_notes_with_history(NOTES_PATH, notes, db_path=NOTES_DB_PATH)
+                notes_store.save_notes_with_history(_notes_path(), notes, db_path=_notes_db_path())
                 _set_job(written=_job["written"] + 1, done=_job["done"] + 1)
             except Exception as exc:  # noqa: BLE001
                 _set_job(failed=_job["failed"] + 1, done=_job["done"] + 1)

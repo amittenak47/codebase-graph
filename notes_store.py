@@ -16,9 +16,15 @@ from pathlib import Path
 from typing import Any
 
 TOOL_DIR = Path(__file__).resolve().parent
-# Shared local SQLite store (notes + chats). Kept as notes.db for compatibility.
+# Legacy tool-root path (pre-workspace). Live DB is workspace.get().notes_db_path.
 NOTES_DB_PATH = TOOL_DIR / "notes.db"
 APP_DB_PATH = NOTES_DB_PATH
+
+
+def _default_db_path() -> Path:
+    import workspace as workspace_mod
+
+    return workspace_mod.get().notes_db_path
 CHATS_STUB = {
     "storage": "sqlite",
     "byPath": {},
@@ -30,7 +36,7 @@ def _utc_now() -> str:
 
 
 def connect(db_path: Path | None = None) -> sqlite3.Connection:
-    path = db_path or APP_DB_PATH
+    path = db_path or _default_db_path()
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -175,13 +181,9 @@ CURSOR_HOT_LIMIT = 40
 
 def cursor_slug_from_path(path: str | Path) -> str:
     """Encode an absolute path the way Cursor names ~/.cursor/projects/<slug>."""
-    raw = str(Path(path).expanduser().resolve()).replace("\\", "/")
-    while "//" in raw:
-        raw = raw.replace("//", "/")
-    if len(raw) >= 2 and raw[1] == ":":
-        raw = raw[0].lower() + raw[2:]
-    raw = raw.lstrip("/")
-    return raw.replace("/", "-")
+    import workspace as workspace_mod
+
+    return workspace_mod.slug_for(path)
 
 
 def thread_matches_cursor_project(thread: dict[str, Any], project_slug: str | None) -> bool:

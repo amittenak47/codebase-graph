@@ -20,3 +20,5 @@ dist/
 .mimicflow/
 snapshots/
 graphs/
+workspaces/
+docs/fix-log/
