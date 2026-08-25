@@ -1295,7 +1295,10 @@ export default function App() {
                 onRefreshChats: refreshChats,
                 onSubTabChange: setAssistantSubTab,
                 rootPath,
+                rootName,
                 gitRef,
+                focusPath,
+                openFilePaths: openPanes.filter((p) => p.kind === "file" && p.path).map((p) => p.path),
                 tree,
               }}
             />
@@ -1337,6 +1340,8 @@ export default function App() {
           enableFileOutline={Boolean(uiSettings.enableFileOutline && uiSettings.fileOutlineAvailable)}
           onSelectPath={openPathInInspector}
           rootPath={rootPath}
+          focusPath={focusPath}
+          openFilePaths={openPanes.filter((p) => p.kind === "file" && p.path).map((p) => p.path)}
           graphMode={graphMode}
           structuralOriginFocus={structuralOriginFocus}
           onShowOnGraph={showStructuralOnGraph}

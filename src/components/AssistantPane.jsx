@@ -25,7 +25,10 @@ export default function AssistantPane({
   pendingAiPin,
   onPendingPinConsumed,
   rootPath = "",
+  rootName = "",
   gitRef = null,
+  focusPath = "",
+  openFilePaths = [],
   tree = null,
 }) {
   const [localTab, setLocalTab] = useState(subTab === "notes" ? "notes" : "ask");
@@ -107,7 +110,11 @@ export default function AssistantPane({
             pendingPin={pendingAiPin}
             onPendingPinConsumed={onPendingPinConsumed}
             rootPath={rootPath}
+            rootName={rootName}
             gitRef={gitRef}
+            focusPath={focusPath}
+            selectedKind={contextKind}
+            openFilePaths={openFilePaths}
           />
         ) : (
           <NotesPanel

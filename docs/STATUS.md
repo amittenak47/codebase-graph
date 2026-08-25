@@ -58,6 +58,10 @@ Branch: `feature/notes-agents`
 ### CRG CLI on Windows
 - Bridge prefers `python -m code_review_graph`. The venv `code-review-graph.exe` trampoline often exits 1 with empty output, which showed as **INDEX Not ready — failed to parse status**.
 
+### Chat repo context
+- Send injects `rootName`/`rootPath`/`gitRef` plus CRG compact context and semantic/FTS hit text. Does not send embedding vectors.
+- Retrieve pins selection (focus, selected path, open workspace files) and original CRG symbol-search hits. Not a Send alias.
+
 ## Next (planned)
 
 _(none — git-branches was the last planned item on this roadmap)_

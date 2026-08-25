@@ -154,6 +154,8 @@ export default function Inspector({
   enableFileOutline = false,
   onSelectPath,
   rootPath = "",
+  focusPath = "",
+  openFilePaths = [],
   graphMode = "files",
   structuralOriginFocus = null,
   onShowOnGraph,
@@ -1340,7 +1342,11 @@ export default function Inspector({
                 pendingAsk={pendingAsk}
                 onPendingAskConsumed={() => setPendingAsk(null)}
                 rootPath={rootPath}
+                rootName={rootName}
                 gitRef={gitRef}
+                focusPath={focusPath}
+                selectedKind={kind}
+                openFilePaths={openFilePaths}
               />
             </div>
           )}

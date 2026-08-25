@@ -3,6 +3,7 @@ import {
   chatCompletion,
   fetchChatHistory,
   fetchCrgContext,
+  fetchFile,
   fetchSemanticSearch,
   restoreChatRevision,
   searchCursorThreads,
@@ -31,6 +32,18 @@ import { loadLlmSettings, providerNeedsApiKey, normalizeReasoningEffort, modelSu
 import { loadUiSettings } from "../uiSettings";
 import ChatMessageList from "./ChatMessageList";
 import ReasoningEffortSelect from "./ReasoningEffortSelect";
+
+/** Turn CRG / semantic search rows into text the chat model can read (not raw vectors). */
+function hitsToPromptBlock(res) {
+  const hits = Array.isArray(res?.results) ? res.results : [];
+  if (!hits.length) return "";
+  const lines = hits.map((h, i) => {
+    const loc = h.path ? `${h.path}${h.line_start ? `:${h.line_start}` : ""}` : "";
+    const sig = h.signature ? ` — ${String(h.signature).slice(0, 240)}` : "";
+    return `${i + 1}. ${h.kind || "sym"} ${h.name || h.qualified_name || "?"}${loc ? ` (${loc})` : ""}${sig}`;
+  });
+  return `Retrieved codebase context (${res.search_mode || "fts"}):\n${lines.join("\n")}`;
+}
 
 function TraceBlock({ trace, hideTools = false }) {
   const [open, setOpen] = useState(false);
@@ -80,7 +93,11 @@ export default function AiChatPanel({
   pendingAsk = null,
   onPendingAskConsumed,
   rootPath = "",
+  rootName = "",
   gitRef = null,
+  focusPath = "",
+  selectedKind = "",
+  openFilePaths = [],
 }) {
   const pathKey = path ?? "";
   const isRepoRoot = pathKey === "";
@@ -308,48 +325,123 @@ export default function AiChatPanel({
   }
 
   async function handleRetrieve() {
-    const q = draft.trim() || pathKey.split("/").pop() || pathKey;
-    if (!q || busy) return;
+    if (busy) return;
+    if (active?.source === "cursor" || active?.source === "langsmith") {
+      setError("Imported archive — Send first to fork a local thread, then Retrieve.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      const ui = loadUiSettings();
-      const res = await fetchSemanticSearch(q, {
-        backend: ui.semanticBackend || "crg",
-        limit: 8,
-        refine: Boolean(ui.serenaRefine),
-      });
-      const hits = res.results || [];
-      const lines = hits.length
-        ? hits.map((h, i) => {
-            const loc = h.path
-              ? `${h.path}${h.line_start ? `:${h.line_start}` : ""}`
-              : "";
-            return `${i + 1}. ${h.kind || "sym"} ${h.name || h.qualified_name || "?"}${
-              loc ? ` — ${loc}` : ""
-            }`;
-          })
-        : ["(no CRG hits — try Embed in Settings for semantic mode)"];
-      const block = [
-        `Retrieved related symbols for “${q}” (${res.search_mode || "fts"}):`,
-        ...lines,
-      ].join("\n");
+      const focus = String(focusPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      const selected = String(pathKey || "").replace(/\\/g, "/");
+      const isFile = selectedKind === "file" || Boolean(fileContent);
+      const workspaceFiles = (Array.isArray(openFilePaths) ? openFilePaths : [])
+        .map((p) => String(p || "").replace(/\\/g, "/"))
+        .filter(Boolean);
 
+      const fileQueue = [];
+      const seen = new Set();
+      const pushFile = (p) => {
+        const rel = String(p || "").replace(/\\/g, "/");
+        if (!rel || seen.has(rel)) return;
+        seen.add(rel);
+        fileQueue.push(rel);
+      };
+      if (isFile && selected) pushFile(selected);
+      for (const p of workspaceFiles) pushFile(p);
+
+      const sections = [];
+      const locBits = [];
+      if (focus) locBits.push(`Graph focus: ${focus}`);
+      if (selected && !isFile) locBits.push(`Selected directory: ${selected}`);
+      if (selected && isFile) locBits.push(`Selected file: ${selected}`);
+      if (workspaceFiles.length) locBits.push(`Open workspace files: ${workspaceFiles.join(", ")}`);
+      if (locBits.length) sections.push(["Selection", ...locBits].join("\n"));
+
+      const loc = selected || focus;
+      if (loc) {
+        try {
+          const ctx = await fetchCrgContext(loc);
+          if (ctx?.context) sections.push(`CRG\n${String(ctx.context).slice(0, 3000)}`);
+        } catch {
+          /* optional */
+        }
+      }
+
+      for (const rel of fileQueue.slice(0, 4)) {
+        let body = rel === selected && fileContent ? fileContent : "";
+        if (!body) {
+          try {
+            body = (await fetchFile(rel)) || "";
+          } catch (err) {
+            sections.push(`### ${rel}\n(unreadable: ${err.message || err})`);
+            continue;
+          }
+        }
+        const clipped = String(body).slice(0, 8000);
+        sections.push(
+          `### ${rel}\n\`\`\`\n${clipped}${String(body).length > 8000 ? "\n… [truncated]" : ""}\n\`\`\``
+        );
+      }
+
+      const searchQ = draft.trim() || (isFile ? selected.split("/").pop() : "");
+      if (searchQ) {
+        try {
+          const ui = loadUiSettings();
+          const res = await fetchSemanticSearch(searchQ, {
+            backend: ui.semanticBackend || "crg",
+            limit: 8,
+            refine: Boolean(ui.serenaRefine),
+          });
+          const hits = res.results || [];
+          const lines = hits.length
+            ? hits.map((h, i) => {
+                const hitLoc = h.path
+                  ? `${h.path}${h.line_start ? `:${h.line_start}` : ""}`
+                  : "";
+                return `${i + 1}. ${h.kind || "sym"} ${h.name || h.qualified_name || "?"}${
+                  hitLoc ? ` — ${hitLoc}` : ""
+                }`;
+              })
+            : ["(no CRG hits — run Settings → Indexing → Build, then Embed for semantic mode)"];
+          sections.push(
+            [`Retrieved related symbols for “${searchQ}” (${res.search_mode || "fts"}):`, ...lines].join("\n")
+          );
+        } catch (err) {
+          sections.push(`Symbol search failed: ${err.message || err}`);
+        }
+      }
+
+      if (!sections.length) {
+        setError("Select a file or folder, open workspace files, or type a search query, then Retrieve.");
+        return;
+      }
+
+      const block = sections.join("\n\n");
       let thread = active;
+      let home = activeHome;
       if (!thread) {
-        thread = newThread(`Retrieve · ${q.slice(0, 32)}`);
+        thread = newThread(`Retrieve · ${(searchQ || selected || focus || rootName || "workspace").slice(0, 32)}`);
+        home = appThreadHomePath();
         setActiveId(thread.id);
+        setSourceFilter("all");
+      } else {
+        home = homePathForThread(thread, appThreadHomePath());
       }
       const nextThread = {
         ...thread,
+        source: "app",
         messages: [
-          ...thread.messages,
+          ...(thread.messages || []),
           { role: "user", content: block, pinned: true, at: new Date().toISOString() },
         ],
         updatedAt: new Date().toISOString(),
-        title: thread.messages.length ? thread.title : `Retrieve · ${q.slice(0, 32)}`,
+        title: thread.messages?.length
+          ? thread.title
+          : `Retrieve · ${(searchQ || selected || focus || "workspace").slice(0, 32)}`,
       };
-      await persist(upsertThread(chats, pathKey, nextThread));
+      await persist(upsertThread(chats, home, nextThread));
     } catch (err) {
       setError(err.message || String(err));
     } finally {
@@ -412,26 +504,41 @@ export default function AiChatPanel({
     setBusy(true);
     setError("");
 
+    const gitBadge = formatGitBadge(gitRef);
     const systemParts = [
       "You are a coding assistant inside Codebase Graph.",
-      pathKey ? `Current file: ${pathKey}` : "No file selected.",
+      rootName || rootPath
+        ? `Scanned repository: ${rootName || "repo"}${rootPath ? ` (${rootPath})` : ""}.`
+        : "Scanned repository: (unknown — workspace not loaded).",
+      gitBadge ? `Git HEAD: ${gitBadge}.` : "",
+      pathKey ? `Current file: ${pathKey}` : "No file selected (workspace-level chat).",
       fileContent
         ? `File contents (may be truncated):\n\`\`\`\n${fileContent.slice(0, 12000)}\n\`\`\``
         : "",
     ];
 
     try {
-      if (pathKey) {
-        try {
-          const ctx = await fetchCrgContext(pathKey);
-          if (ctx?.context) {
-            systemParts.push(
-              `Structural context from code-review-graph (truncated):\n${String(ctx.context).slice(0, 4000)}`
-            );
-          }
-        } catch {
-          /* CRG optional */
+      try {
+        const ctx = await fetchCrgContext(pathKey);
+        if (ctx?.context) {
+          systemParts.push(
+            `Structural context from code-review-graph (truncated):\n${String(ctx.context).slice(0, 4000)}`
+          );
         }
+      } catch {
+        /* CRG optional */
+      }
+      try {
+        const ui = loadUiSettings();
+        const res = await fetchSemanticSearch(text, {
+          backend: ui.semanticBackend || "crg",
+          limit: 8,
+          refine: Boolean(ui.serenaRefine),
+        });
+        const block = hitsToPromptBlock(res);
+        if (block) systemParts.push(block);
+      } catch {
+        /* search optional — still answer from workspace identity */
       }
 
       const system = {
@@ -1012,8 +1119,8 @@ export default function AiChatPanel({
                   disabled={busy || active?.source === "cursor" || active?.source === "langsmith"}
                   title={
                     active?.source === "cursor" || active?.source === "langsmith"
-                      ? "Retrieve pins into a local thread — Send first to fork, or start New thread"
-                      : "Pull related CRG symbols into this thread (uses semantic search after Embed)"
+                      ? "Imported archive — Send to fork locally, then Retrieve"
+                      : "Pin graph/workspace files and CRG symbol hits into this thread (does not call the model)"
                   }
                 >
                   Retrieve

@@ -40,7 +40,7 @@ Hide nodes from the inspector; unhide from the toolbar.
 - **Insights / Impact / Relations** — CRG blast radius, callers, imports (needs Build).
 - **Overview / Trace** — symbols and call paths from the CRG index.
 - **Notes** — path-scoped notes (saved via API).
-- **AI** — chat with optional structural context + Retrieve.
+- **AI** — Send includes scanned repo name/path + git HEAD, CRG blurb, and semantic/FTS hits for the question. **Retrieve** does **not** call the model: it pins graph focus, selected file/folder, open workspace files (bodies), plus CRG symbol search (box text, or selected file name). Then **Send**. Needs **Build** (then **Embed**) for symbol hits.
 - **Workspace** — open/edit files from the left rail or inspector.
 
 ## Search
