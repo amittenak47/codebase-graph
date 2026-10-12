@@ -146,6 +146,9 @@ export default function AiChatPanel({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const pinHandled = useRef(null);
+  // Latest chats for code that resumes after an await (LLM replies) — the prop closure is stale.
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
   const [reasoningEffort, setReasoningEffort] = useState(
     () => normalizeReasoningEffort(loadLlmSettings().reasoningEffort)
   );
@@ -441,7 +444,7 @@ export default function AiChatPanel({
           ? thread.title
           : `Retrieve · ${(searchQ || selected || focus || "workspace").slice(0, 32)}`,
       };
-      await persist(upsertThread(chats, home, nextThread));
+      await persist(upsertThread(chatsRef.current, home, nextThread));
     } catch (err) {
       setError(err.message || String(err));
     } finally {
@@ -454,6 +457,8 @@ export default function AiChatPanel({
     const forceNew = Boolean(opts.forceNew);
     const text = (opts.text != null ? String(opts.text) : draft).trim();
     if (!text || busy) return;
+    setBusy(true);
+    setError("");
     setDraft("");
 
     let thread = forceNew ? null : active;
@@ -499,10 +504,6 @@ export default function AiChatPanel({
     if (migrateFrom != null) {
       nextChats = deleteThread(nextChats, migrateFrom, thread.id);
     }
-    // Keep UI responsive even if the large chats.json PUT fails.
-    await persist(nextChats);
-    setBusy(true);
-    setError("");
 
     const gitBadge = formatGitBadge(gitRef);
     const systemParts = [
@@ -518,6 +519,8 @@ export default function AiChatPanel({
     ];
 
     try {
+      // Keep UI responsive even if the large chats.json PUT fails.
+      await persist(nextChats);
       try {
         const ctx = await fetchCrgContext(pathKey);
         if (ctx?.context) {
@@ -573,8 +576,7 @@ export default function AiChatPanel({
         updatedAt: new Date().toISOString(),
         ...(result.trace ? { trace: result.trace } : {}),
       };
-      nextChats = upsertThread(nextChats, home, withAssistant);
-      const saved = await persist(nextChats);
+      const saved = await persist(upsertThread(chatsRef.current, home, withAssistant));
       if (result.trace_error) {
         setError(`Saved reply; LangSmith trace: ${result.trace_error}`);
       } else if (!saved) {

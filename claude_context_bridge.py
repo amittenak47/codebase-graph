@@ -33,6 +33,9 @@ def _sidecar_url() -> str:
 
 
 def _http_json(method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    blocked = backends_config.check_outbound_url(url, kind="sidecar")
+    if blocked:
+        raise RuntimeError(blocked)
     data = None
     headers = {"Accept": "application/json"}
     if body is not None:

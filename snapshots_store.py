@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import uuid
 from datetime import datetime, timezone
@@ -28,6 +29,20 @@ def _utc_now() -> str:
 
 def _new_id() -> str:
     return uuid.uuid4().hex[:10]
+
+
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _snapshot_dir(sid: str) -> Path | None:
+    """Resolve a snapshot id to its folder; None for anything that is not a single safe segment."""
+    if not isinstance(sid, str) or not _SAFE_ID.match(sid):
+        return None
+    base = _snapshots_dir().resolve()
+    dest = (base / sid).resolve()
+    if dest.parent != base:
+        return None
+    return dest
 
 
 def _ensure_dir() -> Path:
@@ -110,7 +125,10 @@ def create_snapshot(name: str, *, root: Path, crg_status: dict[str, Any] | None 
 
 
 def _load_fs(sid: str) -> dict[str, Any] | None:
-    path = _snapshots_dir() / sid / "filesystem.json"
+    folder = _snapshot_dir(sid)
+    if folder is None:
+        return None
+    path = folder / "filesystem.json"
     if not path.is_file():
         return None
     try:
@@ -177,8 +195,8 @@ def compare(a: str, b: str) -> dict[str, Any]:
     added = sorted(sb - sa)
     removed = sorted(sa - sb)
     changed = sorted(p for p in (sa & sb) if pa.get(p) != pb.get(p))
-    man_a = _snapshots_dir() / a / "manifest.json"
-    man_b = _snapshots_dir() / b / "manifest.json"
+    man_a = _snapshot_dir(a) / "manifest.json"
+    man_b = _snapshot_dir(b) / "manifest.json"
     ma = json.loads(man_a.read_text(encoding="utf-8")) if man_a.is_file() else {}
     mb = json.loads(man_b.read_text(encoding="utf-8")) if man_b.is_file() else {}
     return {
@@ -201,8 +219,8 @@ def compare(a: str, b: str) -> dict[str, Any]:
 
 
 def delete_snapshot(sid: str) -> dict[str, Any]:
-    dest = _snapshots_dir() / sid
-    if not dest.is_dir():
+    dest = _snapshot_dir(sid)
+    if dest is None or not dest.is_dir():
         return {"ok": False, "error": "not found"}
     shutil.rmtree(dest, ignore_errors=True)
     return {"ok": True, "id": sid}

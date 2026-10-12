@@ -320,9 +320,25 @@ def _ordered_bubbles(composer: dict[str, Any], by_id: dict[str, dict[str, Any]])
             ordered.append(data)
     # Append any leftover bubbles (subagents / orphans) by createdAt
     leftovers = [b for bid, b in by_id.items() if bid not in seen]
-    leftovers.sort(key=lambda b: str(b.get("createdAt") or ""))
+    leftovers.sort(key=lambda b: _epoch_ms(b.get("createdAt")))
     ordered.extend(leftovers)
     return ordered
+
+
+def _epoch_ms(value: Any) -> float:
+    """Numeric sort key for createdAt (ms/s epochs or ISO strings); unknown sorts last."""
+    if isinstance(value, str):
+        s = value.strip()
+        if s.isdigit():
+            value = int(s)
+        else:
+            try:
+                return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000.0
+            except ValueError:
+                return float("inf")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value) if value > 1e12 else float(value) * 1000.0
+    return float("inf")
 
 
 def _tool_payload(tf: dict[str, Any]) -> dict[str, Any]:

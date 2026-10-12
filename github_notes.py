@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,14 +15,6 @@ import notes_store
 import workspace as workspace_mod
 
 TOOL_DIR = Path(__file__).resolve().parent
-
-
-def _notes_path() -> Path:
-    return workspace_mod.get().notes_path
-
-
-def _notes_db_path() -> Path:
-    return workspace_mod.get().notes_db_path
 
 
 def _utc_now() -> str:
@@ -181,6 +174,14 @@ def _map_issue(item: dict[str, Any], *, kind: str) -> dict[str, Any]:
     }
 
 
+_sync_running = 0
+_sync_count_lock = threading.Lock()
+
+
+def is_syncing() -> bool:
+    return _sync_running > 0
+
+
 def sync(
     repo: Path,
     *,
@@ -188,11 +189,23 @@ def sync(
     state: str = "all",
     limit: int = 30,
 ) -> dict[str, Any]:
+    global _sync_running
     if not _gh_available():
         return {"ok": False, "error": "gh CLI not available"}
+    with _sync_count_lock:
+        _sync_running += 1
+    try:
+        return _sync(repo, types=types, state=state, limit=limit)
+    finally:
+        with _sync_count_lock:
+            _sync_running -= 1
+
+
+def _sync(repo: Path, *, types: list[str] | None, state: str, limit: int) -> dict[str, Any]:
+    ws = workspace_mod.get()
     types = types or ["pr", "issue"]
     state = state if state in ("all", "open", "closed") else "all"
-    notes = notes_store.load_notes_file(_notes_path())
+    notes: dict[str, Any] = {}
     imported = 0
     errors: list[str] = []
 
@@ -282,7 +295,9 @@ def sync(
                 imported += 1
 
     if imported:
-        notes_store.save_notes_with_history(_notes_path(), notes, db_path=_notes_db_path())
+        notes = notes_store.update_notes(ws.notes_path, upsert=notes, db_path=ws.notes_db_path)
+    else:
+        notes = notes_store.load_notes_file(ws.notes_path)
 
     return {
         "ok": len(errors) == 0,

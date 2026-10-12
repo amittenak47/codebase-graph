@@ -40,6 +40,8 @@ Serves:
   POST     /api/crg/embed                  # Vector embeddings for semantic search
   GET      /api/github/status
   POST     /api/github/sync
+  POST     /api/digest/startup            # fetch + GitHub sync + Cursor import → report note (+ webhook)
+  POST     /api/digest/summary            # attach client-generated LLM summary to a report
   GET      /api/github/branches
   GET      /api/github/diff?ref=&base=
   GET      /api/git/status
@@ -93,6 +95,7 @@ import langsmith_bridge
 import notes_store
 import serena_bridge
 import snapshots_store
+import startup_digest
 import workspace as workspace_mod
 
 TOOL_DIR = Path(__file__).resolve().parent
@@ -251,7 +254,34 @@ def _job_blocks_switch() -> str | None:
     doc = document_notes.job_snapshot()
     if doc.get("running"):
         return "document job running — wait before switching repos"
+    if startup_digest.is_running():
+        return "startup sync running (GitHub + Cursor import) — wait before switching repos"
+    if github_notes.is_syncing():
+        return "GitHub sync running — wait before switching repos"
     return None
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+# Extra hostnames accepted in Host/Origin (filled from --host and CODEBASE_GRAPH_ALLOWED_HOSTS).
+EXTRA_ALLOWED_HOSTS: set[str] = set()
+
+
+def _hostname(value: str) -> str:
+    try:
+        return (urlparse(value if "//" in value else f"//{value}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def request_is_local(headers) -> bool:
+    """Reject cross-site browser requests and DNS-rebinding Hosts; the API has no auth."""
+    allowed = LOOPBACK_HOSTS | EXTRA_ALLOWED_HOSTS
+    if _hostname(headers.get("Host") or "") not in allowed:
+        return False
+    origin = headers.get("Origin")
+    if origin is not None and _hostname(origin) not in allowed:
+        return False
+    return (headers.get("Sec-Fetch-Site") or "").lower() != "cross-site"
 
 
 def json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict) -> None:
@@ -334,6 +364,9 @@ def proxy_llm_chat(payload: dict) -> dict:
         raise ValueError("model required")
     if not base:
         raise ValueError("baseUrl required")
+    blocked = backends_config.check_outbound_url(base, kind="llm")
+    if blocked:
+        raise ValueError(blocked)
 
     def _call() -> dict:
         built = llm_chat.build_chat_request(payload)
@@ -390,14 +423,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
+    def _reject_foreign(self) -> bool:
+        if request_is_local(self.headers):
+            return False
+        json_response(self, 403, {"error": "cross-site request refused"})
+        return True
+
     def do_OPTIONS(self) -> None:
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
     def do_GET(self) -> None:
+        if self._reject_foreign():
+            return
         parsed = urlparse(self.path)
         if parsed.path == "/api/meta":
             data = {}
@@ -823,6 +861,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.serve_static(parsed.path)
 
     def do_POST(self) -> None:
+        if self._reject_foreign():
+            return
         parsed = urlparse(self.path)
         try:
             raw = read_body(self)
@@ -957,6 +997,19 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return json_response(self, 500, {"ok": False, "error": str(exc)})
             return json_response(self, 200 if result.get("ok") else 502, result)
+
+        if parsed.path == "/api/digest/startup":
+            try:
+                result = startup_digest.run(force=bool(payload.get("force")))
+            except Exception as exc:  # noqa: BLE001
+                return json_response(self, 500, {"ok": False, "error": str(exc)})
+            return json_response(self, 200, result)
+
+        if parsed.path == "/api/digest/summary":
+            key = str(payload.get("key") or "")
+            summary = payload.get("summary")
+            result = startup_digest.attach_summary(key, summary if isinstance(summary, str) else "")
+            return json_response(self, 200 if result.get("ok") else 400, result)
 
         if parsed.path == "/api/git/switch":
             branch = str(payload.get("branch") or "").strip()
@@ -1110,7 +1163,6 @@ class Handler(BaseHTTPRequestHandler):
                 return json_response(self, 500, {"error": str(exc)})
             if not rev:
                 return json_response(self, 404, {"error": "revision not found"})
-            notes = notes_store.load_notes_file(notes_path())
             key = rev["key"]
             note = rev.get("note") if isinstance(rev.get("note"), dict) else {}
             # Delete revisions store the pre-delete payload — restore that content.
@@ -1126,18 +1178,13 @@ class Handler(BaseHTTPRequestHandler):
                 restored["github"] = note["github"]
             if note.get("kind"):
                 restored["kind"] = note["kind"]
-            notes[key] = restored
             try:
-                revisions = notes_store.save_notes_with_history(
-                    notes_path(), notes, db_path=notes_db_path()
+                notes = notes_store.update_notes(
+                    notes_path(), upsert={key: restored}, db_path=notes_db_path()
                 )
             except OSError as exc:
                 return json_response(self, 500, {"error": str(exc)})
-            return json_response(
-                self,
-                200,
-                {"ok": True, "notes": notes, "restored": rev, "revisions": revisions},
-            )
+            return json_response(self, 200, {"ok": True, "notes": notes, "restored": rev})
 
         if parsed.path == "/api/notes/history/delete":
             rev_id = payload.get("id")
@@ -1187,6 +1234,8 @@ class Handler(BaseHTTPRequestHandler):
         json_response(self, 404, {"error": "not found"})
 
     def do_PUT(self) -> None:
+        if self._reject_foreign():
+            return
         parsed = urlparse(self.path)
         try:
             raw = read_body(self)
@@ -1195,6 +1244,21 @@ class Handler(BaseHTTPRequestHandler):
             return json_response(self, 400, {"error": f"bad json: {exc}"})
 
         if parsed.path == "/api/notes":
+            upsert = payload.get("upsert")
+            remove = payload.get("remove")
+            if upsert is not None or remove is not None:
+                if not isinstance(upsert or {}, dict) or not isinstance(remove or [], list):
+                    return json_response(self, 400, {"error": "upsert must be an object, remove an array"})
+                try:
+                    notes = notes_store.update_notes(
+                        notes_path(),
+                        upsert=stamp_notes_document(upsert or {}),
+                        remove=[str(k) for k in remove or []],
+                        db_path=notes_db_path(),
+                    )
+                except OSError as exc:
+                    return json_response(self, 500, {"error": str(exc)})
+                return json_response(self, 200, {"ok": True, "notes": notes})
             notes = payload.get("notes")
             if not isinstance(notes, dict):
                 return json_response(self, 400, {"error": "notes must be an object"})
@@ -1250,6 +1314,8 @@ class Handler(BaseHTTPRequestHandler):
             path = safe_resolve(rel)
             if path is None:
                 return json_response(self, 400, {"error": "invalid path"})
+            if any(part.lower() == ".git" for part in path.relative_to(root()).parts):
+                return json_response(self, 403, {"error": "writes under .git are not allowed"})
             if path.exists() and not path.is_file():
                 return json_response(self, 400, {"error": "not a file"})
             try:
@@ -1264,18 +1330,29 @@ class Handler(BaseHTTPRequestHandler):
     def serve_static(self, url_path: str) -> None:
         if url_path in ("", "/"):
             url_path = "/index.html"
-        rel = unquote(url_path.lstrip("/"))
-        if ".." in rel.split("/"):
+        rel = unquote(url_path.lstrip("/")).replace("\\", "/")
+        if ".." in rel.split("/") or ":" in rel or rel.startswith("/"):
             self.send_error(400)
             return
 
-        dist = TOOL_DIR / "dist"
+        # Only the built app is public: the tool dir holds backends.json (secrets) and workspaces/.
         candidates = []
+        dist = (TOOL_DIR / "dist").resolve()
         if dist.is_dir():
-            candidates.append(dist / rel)
-        candidates.append(TOOL_DIR / rel)
+            candidates.append((dist, dist / rel))
+        if rel == "index.html":
+            candidates.append((TOOL_DIR, TOOL_DIR / rel))
 
-        file_path = next((p for p in candidates if p.is_file()), None)
+        file_path = None
+        for base, cand in candidates:
+            resolved = cand.resolve()
+            try:
+                resolved.relative_to(base)
+            except ValueError:
+                continue
+            if resolved.is_file():
+                file_path = resolved
+                break
         if file_path is None and rel == "index.html":
             # Prefer built app; fall back to Vite index is not runnable from server alone
             self.send_error(404, "Run npm run build, or use npm run dev with python server.py")
@@ -1369,6 +1446,11 @@ def main() -> int:
         help="Kill any existing listener on --port before binding (default: on)",
     )
     args = parser.parse_args()
+    if args.host not in ("0.0.0.0", "::", ""):
+        EXTRA_ALLOWED_HOSTS.add(_hostname(args.host))
+    for extra in (os.environ.get("CODEBASE_GRAPH_ALLOWED_HOSTS") or "").split(","):
+        if extra.strip():
+            EXTRA_ALLOWED_HOSTS.add(_hostname(extra.strip()))
     if args.replace:
         freed = _free_listen_port(args.port)
         if freed:

@@ -380,7 +380,9 @@ def _run_document_job(
     llm_chat: Callable[[dict], dict],
 ) -> None:
     try:
-        existing = notes_store.load_notes_file(_notes_path())
+        notes_path = _notes_path()
+        notes_db_path = _notes_db_path()
+        existing = notes_store.load_notes_file(notes_path)
         is_update = mode == "update"
         if mode == "selected" and paths:
             targets = [p.replace("\\", "/").lstrip("/") for p in paths if p]
@@ -511,7 +513,7 @@ def _run_document_job(
                     continue
 
                 prev_meta = prev.get("meta") if isinstance(prev.get("meta"), dict) else {}
-                notes[rel] = {
+                new_note = {
                     "title": title,
                     "body": body,
                     "meta": {
@@ -526,7 +528,21 @@ def _run_document_job(
                         "updated": bool(is_update),
                     },
                 }
-                notes_store.save_notes_with_history(_notes_path(), notes, db_path=_notes_db_path())
+                outcome = {"written": False}
+
+                def write_if_unchanged(fresh: dict[str, Any], rel=rel, prev=prev, new_note=new_note) -> None:
+                    # The user may have edited or locked this note while the LLM call ran.
+                    if (fresh.get(rel) or {}) != prev:
+                        return
+                    fresh[rel] = new_note
+                    outcome["written"] = True
+
+                notes_store.mutate_notes(notes_path, write_if_unchanged, db_path=notes_db_path)
+                if not outcome["written"]:
+                    _set_job(skipped=_job["skipped"] + 1, done=_job["done"] + 1)
+                    _log(f"Skip (edited during job): {rel}")
+                    continue
+                notes[rel] = new_note
                 _set_job(written=_job["written"] + 1, done=_job["done"] + 1)
             except Exception as exc:  # noqa: BLE001
                 _set_job(failed=_job["failed"] + 1, done=_job["done"] + 1)

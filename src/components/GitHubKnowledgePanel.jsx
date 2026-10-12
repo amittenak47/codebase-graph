@@ -10,6 +10,7 @@ const FILTERS = [
   { id: "issue", label: "Issues" },
   { id: "open", label: "Open" },
   { id: "closed", label: "Closed" },
+  { id: "report", label: "Reports" },
 ];
 
 function githubNotesFrom(notes = {}) {
@@ -17,6 +18,9 @@ function githubNotesFrom(notes = {}) {
     .filter(([k, v]) => k.startsWith("gh:") && v && typeof v === "object")
     .map(([key, note]) => ({ key, note }))
     .sort((a, b) => {
+      const ra = a.note?.kind === "github-report";
+      const rb = b.note?.kind === "github-report";
+      if (ra && rb) return b.key.localeCompare(a.key);
       const na = a.note?.github?.number || 0;
       const nb = b.note?.github?.number || 0;
       return nb - na;
@@ -84,6 +88,8 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
     return items.filter(({ note }) => {
       const kind = note.kind || "";
       const state = (note.github?.state || "").toLowerCase();
+      if (filter === "report") return kind === "github-report";
+      if (kind === "github-report") return false;
       if (filter === "pr") return kind === "github-pr";
       if (filter === "issue") return kind === "github-issue";
       if (filter === "open") return state === "open";
@@ -246,11 +252,14 @@ export default function GitHubKnowledgePanel({ notes = {}, onNotesChange, theme 
                   >
                     <span className="gh-list-title">{note.title || key}</span>
                     <span className="gh-list-meta">
-                      <span className={`gh-badge is-${note.github?.state || "unknown"}`}>
-                        {note.github?.state || "?"}
-                      </span>
+                      {note.kind !== "github-report" ? (
+                        <span className={`gh-badge is-${note.github?.state || "unknown"}`}>
+                          {note.github?.state || "?"}
+                        </span>
+                      ) : null}
                       {note.kind === "github-pr" ? <span className="gh-badge">PR</span> : null}
                       {note.kind === "github-issue" ? <span className="gh-badge">Issue</span> : null}
+                      {note.kind === "github-report" ? <span className="gh-badge">Report</span> : null}
                       {note.github?.base || note.github?.head ? (
                         <span className="gh-branch-badges">
                           {note.github.base ? <span className="gh-badge">{note.github.base}</span> : null}

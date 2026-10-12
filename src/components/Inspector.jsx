@@ -5,7 +5,6 @@ import { fetchFile, saveFile, saveNotes, fetchFileLog, fetchFileAtCommit } from 
 import {
   languageFromPath,
   notesForPath,
-  pathNoteKey,
   selectionNoteKey,
   isImagePath,
   mediaUrl,
@@ -185,8 +184,6 @@ export default function Inspector({
   const filePath = kind === "file" ? selectedPath : null;
 
   const [tab, setTab] = useState("overview");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
   const [noteStatus, setNoteStatus] = useState("");
   const [fileContent, setFileContent] = useState("");
   const [baselineContent, setBaselineContent] = useState("");
@@ -382,11 +379,8 @@ export default function Inspector({
   }, [filePath]);
 
   useEffect(() => {
-    const n = notes[pathNoteKey(selectedPath)] || {};
-    setTitle(n.title || "");
-    setBody(n.body || "");
     setNoteStatus("");
-  }, [selectedPath, notes]);
+  }, [selectedPath]);
 
   useEffect(() => {
     let cancelled = false;
@@ -458,21 +452,8 @@ export default function Inspector({
       : "vs-dark";
 
   async function persistNotes(next) {
-    await saveNotes(next);
-    onNotesChange(next);
-  }
-
-  async function handleSavePathNote() {
-    const key = pathNoteKey(selectedPath);
-    const next = { ...notes };
-    if (!title.trim() && !body.trim()) delete next[key];
-    else next[key] = { title: title.trim() || displayName, body };
-    try {
-      await persistNotes(next);
-      setNoteStatus("Saved");
-    } catch (err) {
-      setNoteStatus(err.message);
-    }
+    const res = await saveNotes(next, notes);
+    onNotesChange(res.notes || next);
   }
 
   async function handleSaveSelectionNote(fromSelection = selection) {

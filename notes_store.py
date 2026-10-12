@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 TOOL_DIR = Path(__file__).resolve().parent
+_NOTES_LOCK = threading.RLock()
 # Legacy tool-root path (pre-workspace). Live DB is workspace.get().notes_db_path.
 NOTES_DB_PATH = TOOL_DIR / "notes.db"
 APP_DB_PATH = NOTES_DB_PATH
@@ -788,10 +791,44 @@ def save_notes_with_history(
     notes_path: Path, notes: dict[str, Any], *, db_path: Path | None = None
 ) -> int:
     """Diff + write notes.json. Returns revision rows appended."""
-    prev = load_notes_file(notes_path)
-    written = record_diff(prev, notes, db_path=db_path)
-    notes_path.write_text(json.dumps(notes, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return written
+    with _NOTES_LOCK:
+        prev = load_notes_file(notes_path)
+        written = record_diff(prev, notes, db_path=db_path)
+        notes_path.write_text(json.dumps(notes, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return written
+
+
+def mutate_notes(
+    notes_path: Path,
+    fn: Callable[[dict[str, Any]], None],
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Apply ``fn`` to the on-disk notes under a lock and save. Returns the merged notes.
+
+    Background jobs and the UI must use this (not a whole-dict save from an older copy)
+    so concurrent writers only touch the keys they changed.
+    """
+    with _NOTES_LOCK:
+        notes = load_notes_file(notes_path)
+        fn(notes)
+        save_notes_with_history(notes_path, notes, db_path=db_path)
+        return notes
+
+
+def update_notes(
+    notes_path: Path,
+    *,
+    upsert: dict[str, Any] | None = None,
+    remove: Iterable[str] = (),
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    def apply(notes: dict[str, Any]) -> None:
+        for key in remove:
+            notes.pop(key, None)
+        notes.update(upsert or {})
+
+    return mutate_notes(notes_path, apply, db_path=db_path)
 
 
 def _thread_index(chats: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:

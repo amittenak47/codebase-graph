@@ -19,6 +19,7 @@ import {
   indexClaudeContext,
   openWorkspace,
   fetchWorkspaces,
+  runStartupDigest,
   saveBackends,
   saveGraphCache,
   switchGitBranch,
@@ -1148,6 +1149,23 @@ export default function SettingsModal({
                   autoComplete="off"
                 />
               </label>
+              <label className="field">
+                <span>
+                  <Tip text={"Extra hosts the local server may send chat / Document requests and sidecar traffic to, comma-separated.\nAlready allowed: localhost and major cloud LLM APIs (OpenAI, xAI, OpenRouter, Anthropic, Google, Groq, Together, Mistral, DeepSeek, Azure OpenAI…).\nSidecars (claude-context, Serena) only reach localhost unless listed here.\n\"*.example.com\" matches subdomains."}>
+                    Allowed hosts
+                  </Tip>
+                </span>
+                <input
+                  value={
+                    Array.isArray(backends?.security?.allowed_hosts)
+                      ? backends.security.allowed_hosts.join(", ")
+                      : backends?.security?.allowed_hosts || ""
+                  }
+                  onChange={(e) => patchBackend("security", { allowed_hosts: e.target.value })}
+                  placeholder="192.168.1.20, llm.mycorp.dev"
+                  autoComplete="off"
+                />
+              </label>
 
               <ModelPicker
                 provider={form.provider}
@@ -1199,6 +1217,7 @@ export default function SettingsModal({
                       setLlmTestBusy(true);
                       const started = performance.now();
                       try {
+                        if (backends) setBackends(await saveBackends(backends));
                         const result = await testLlmConnection({
                           provider: form.provider,
                           baseUrl: form.baseUrl,
@@ -1612,6 +1631,105 @@ export default function SettingsModal({
                   }}
                 >
                   Import LangSmith
+                </button>
+              </div>
+
+              <SectionHead
+                tip="On each app load: git fetch, sync GitHub PRs + issues, import Cursor threads, then diff against the previous launch. Changes become a report note (Inspector → GitHub → Reports). The first run only records a baseline. Runs at most once per interval so page reloads don't re-sync."
+                desc="Pull the latest threads, PRs, and issues when the app starts and write a cumulative-update report."
+              >
+                Startup sync &amp; reports
+              </SectionHead>
+              <label className="toggle-field">
+                <input
+                  type="checkbox"
+                  checked={backends?.digest?.startup_sync !== false}
+                  onChange={(e) => patchBackend("digest", { startup_sync: e.target.checked })}
+                />
+                <span>Sync on app start</span>
+              </label>
+              <label className="toggle-field">
+                <input
+                  type="checkbox"
+                  checked={backends?.digest?.llm_summary !== false}
+                  onChange={(e) => patchBackend("digest", { llm_summary: e.target.checked })}
+                />
+                <span>
+                  <Tip text="Uses the AI tab's chat provider + model to prepend a short summary to each report. Skipped when no model is configured.">
+                    Summarize reports with the chat model
+                  </Tip>
+                </span>
+              </label>
+              <label className="field">
+                <span>
+                  <Tip text="Minimum minutes between startup syncs (reloads inside this window are skipped).">
+                    Min interval (minutes)
+                  </Tip>
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  value={backends?.digest?.min_interval_min ?? 10}
+                  onChange={(e) => patchBackend("digest", { min_interval_min: Number(e.target.value) || 0 })}
+                />
+              </label>
+              <label className="field">
+                <span>
+                  <Tip text="Optional. When a report has changes, POST the change set as JSON here — e.g. a Cursor Automation webhook so GrokBot writes a cloud report. Leave blank to keep reports local.">
+                    Report webhook URL
+                  </Tip>
+                </span>
+                <input
+                  value={backends?.digest?.webhook_url || ""}
+                  onChange={(e) => patchBackend("digest", { webhook_url: e.target.value })}
+                  placeholder="https://…"
+                  autoComplete="off"
+                />
+              </label>
+              <label className="field">
+                <span>
+                  <Tip text="Sent as Authorization: Bearer <token>. Stored in backends.json (gitignored).">
+                    Webhook token
+                  </Tip>
+                </span>
+                <input
+                  type="password"
+                  value={backends?.digest?.webhook_token || ""}
+                  onChange={(e) => patchBackend("digest", { webhook_token: e.target.value })}
+                  autoComplete="off"
+                />
+              </label>
+              <div className="btn-row">
+                <button type="button" className="btn btn-secondary" onClick={persistBackends}>
+                  Save config
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={async () => {
+                    await persistBackends();
+                    setSideActionMsg("Running startup sync…");
+                    try {
+                      const res = await runStartupDigest({ force: true });
+                      if (res.notes) onNotesChange?.(res.notes);
+                      if (onRefreshChats) await onRefreshChats();
+                      const c = res.counts || {};
+                      setSideActionMsg(
+                        res.baseline
+                          ? "Baseline recorded"
+                          : res.reportKey
+                            ? `Report saved · ${c.commits || 0} commits · ${c.github || 0} PR/issue · ${c.chats || 0} threads` +
+                              (res.webhook ? (res.webhook.ok ? " · webhook ok" : ` · webhook failed: ${res.webhook.error || res.webhook.status}`) : "")
+                            : res.skipped
+                              ? `Skipped (${res.skipped})`
+                              : "No changes since last run"
+                      );
+                    } catch (err) {
+                      setSideActionMsg(err.message || String(err));
+                    }
+                  }}
+                >
+                  Run now
                 </button>
               </div>
 

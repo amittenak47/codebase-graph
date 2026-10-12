@@ -23,6 +23,7 @@ import { loadUiSettings, saveUiSettings } from "./uiSettings";
 import { buildStructuralGraph, toRelPath } from "./structuralGraph";
 import { useCrgJob } from "./useCrgJob";
 import { useDocumentJob } from "./useDocumentJob";
+import { useStartupDigest } from "./useStartupDigest";
 
 export default function App() {
   const [tree, setTree] = useState(null);
@@ -297,6 +298,13 @@ export default function App() {
       return normalized;
     });
   }, []);
+
+  useStartupDigest({
+    ready: Boolean(tree),
+    upsertNotification,
+    onNotes: setNotes,
+    onChatsRefreshed: refreshChats,
+  });
 
   useEffect(() => {
     const path = selectedKind === "file" ? selectedPath : "";

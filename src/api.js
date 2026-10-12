@@ -16,11 +16,21 @@ export async function fetchNotes() {
   return payload.notes ?? payload;
 }
 
-export async function saveNotes(notes) {
+/**
+ * Save the keys that differ between `prev` and `next`. The server merges them into the
+ * current notes file, so background jobs' writes to other keys survive. Returns
+ * `{ notes }` with the merged document.
+ */
+export async function saveNotes(next, prev = {}) {
+  const upsert = {};
+  for (const [key, note] of Object.entries(next || {})) {
+    if (JSON.stringify(note) !== JSON.stringify(prev?.[key])) upsert[key] = note;
+  }
+  const remove = Object.keys(prev || {}).filter((key) => !(key in (next || {})));
   const r = await fetch("/api/notes", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ notes }),
+    body: JSON.stringify({ upsert, remove }),
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `Save notes failed (${r.status})`);
@@ -446,6 +456,28 @@ export async function syncGithub({ types = ["pr", "issue"], state = "all", limit
   });
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(payload.error || `GitHub sync failed (${r.status})`);
+  return payload;
+}
+
+export async function runStartupDigest({ force = false } = {}) {
+  const r = await fetch("/api/digest/startup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ force }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Startup sync failed (${r.status})`);
+  return payload;
+}
+
+export async function saveDigestSummary(key, summary) {
+  const r = await fetch("/api/digest/summary", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key, summary }),
+  });
+  const payload = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(payload.error || `Save report summary failed (${r.status})`);
   return payload;
 }
 

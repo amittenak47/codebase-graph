@@ -165,8 +165,8 @@ export default function NotesPanel({
   }, [notes, key]);
 
   async function persistNotes(next) {
-    await saveNotes(next);
-    onNotesChange?.(next);
+    const res = await saveNotes(next, notes);
+    onNotesChange?.(res.notes || next);
   }
 
   async function handleToggleLock() {
